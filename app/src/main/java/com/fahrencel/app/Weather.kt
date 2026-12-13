@@ -112,16 +112,22 @@ data class WeatherData(
         return Instant.ofEpochSecond(epochSec).atOffset(zone).format(DateTimeFormatter.ofPattern(pattern, locale))
     }
 
-    fun updatedClock(): String = clock(updatedAtMillis / 1000)
+    /** "14:05", or "11/25 14:05" once the data is old enough that the time alone would look like today. */
+    fun updatedClock(nowMillis: Long = System.currentTimeMillis()): String {
+        val t = updatedAtMillis / 1000
+        return if (nowMillis - updatedAtMillis > 20 * 3_600_000L) "${shortDate(t)} ${clock(t)}" else clock(t)
+    }
 
-    /** "Nachlaot, Jerusalem" when a neighborhood is known, else just the city. */
-    val placeLabel: String?
-        get() = if (area != null && city != null && area != city) "$area, $city" else city ?: area
+    val placeLabel: String? get() = com.fahrencel.app.placeLabel(city, area)
 
     private companion object {
         val HHMM: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
     }
 }
+
+/** "Nachlaot, Jerusalem" when a neighborhood is known, else just the city. */
+fun placeLabel(city: String?, area: String?): String? =
+    if (area != null && city != null && area != city) "$area, $city" else city ?: area
 
 object WeatherRepository {
 
@@ -246,7 +252,7 @@ object WeatherRepository {
 
         // Air quality (optional)
         val airQ = try {
-            parseAir(air, nowSec)
+            parseAir(air)
         } catch (e: Exception) {
             null
         }
@@ -285,35 +291,21 @@ object WeatherRepository {
 
     private fun JSONObject.num(key: String): Double = optDouble(key, Double.NaN)
 
-    private fun parseAir(air: String?, nowSec: Long): AirQuality? {
+    private fun parseAir(air: String?): AirQuality? {
         if (air.isNullOrEmpty()) return null
-        val o = JSONObject(air)
-        val c = o.optJSONObject("current")
-        if (c != null) {
-            val pollen = listOf("olive", "grass", "birch", "alder", "mugwort", "ragweed")
-                .mapNotNull { k -> c.num("${k}_pollen").takeIf { !it.isNaN() }?.let { k to it } }
-                .toMap()
-            return AirQuality(
-                usAqi = c.num("us_aqi").takeIf { !it.isNaN() }?.let { Math.round(it).toInt() },
-                euAqi = c.num("european_aqi").takeIf { !it.isNaN() }?.let { Math.round(it).toInt() },
-                pm25 = c.num("pm2_5"),
-                pm10 = c.num("pm10"),
-                ozone = c.num("ozone"),
-                no2 = c.num("nitrogen_dioxide"),
-                dust = c.num("dust"),
-                pollen = pollen,
-            )
-        }
-        // Older saved format (hourly pm2.5 and dust only).
-        val a = o.optJSONObject("hourly") ?: return null
-        val t = a.getJSONArray("time")
-        val idx = (0 until t.length()).lastOrNull { t.getLong(it) <= nowSec } ?: 0
+        val c = JSONObject(air).optJSONObject("current") ?: return null
+        val pollen = listOf("olive", "grass", "birch", "alder", "mugwort", "ragweed")
+            .mapNotNull { k -> c.num("${k}_pollen").takeIf { !it.isNaN() }?.let { k to it } }
+            .toMap()
         return AirQuality(
-            usAqi = null, euAqi = null,
-            pm25 = a.getJSONArray("pm2_5").optDouble(idx, Double.NaN),
-            pm10 = Double.NaN, ozone = Double.NaN, no2 = Double.NaN,
-            dust = a.getJSONArray("dust").optDouble(idx, Double.NaN),
-            pollen = emptyMap(),
+            usAqi = c.num("us_aqi").takeIf { !it.isNaN() }?.let { Math.round(it).toInt() },
+            euAqi = c.num("european_aqi").takeIf { !it.isNaN() }?.let { Math.round(it).toInt() },
+            pm25 = c.num("pm2_5"),
+            pm10 = c.num("pm10"),
+            ozone = c.num("ozone"),
+            no2 = c.num("nitrogen_dioxide"),
+            dust = c.num("dust"),
+            pollen = pollen,
         )
     }
 
@@ -409,24 +401,19 @@ object WeatherStore {
 
     fun delete(ctx: Context, placeId: String) {
         if (placeId == Places.HERE) return
-        prefs(ctx).edit()
-            .remove(key("forecast", placeId))
-            .remove(key("air", placeId))
-            .remove(key("updated", placeId))
-            .remove(key("marine", placeId))
-            .remove(key("flood", placeId))
-            .remove(key("air_t", placeId))
-            .remove(key("marine_t", placeId))
-            .remove(key("flood_t", placeId))
-            .apply()
+        val e = prefs(ctx).edit()
+        (listOf("forecast", "updated") + EXTRAS.flatMap { listOf(it, "${it}_t") })
+            .forEach { e.remove(key(it, placeId)) }
+        e.apply()
     }
+
+    /** Kinds saved with [saveExtra]; a new kind added here is also cleaned up by [delete]. */
+    private val EXTRAS = listOf("air", "marine", "flood")
 
     /** "Nachlaot, Jerusalem" for the phone's location, if known. */
     fun hereLabel(ctx: Context): String? {
         val p = prefs(ctx)
-        val city = p.getString("city", null)
-        val area = p.getString("area", null)
-        return if (area != null && city != null && area != city) "$area, $city" else city ?: area
+        return placeLabel(p.getString("city", null), p.getString("area", null))
     }
 
     fun saveLocation(ctx: Context, lat: Double, lon: Double) {

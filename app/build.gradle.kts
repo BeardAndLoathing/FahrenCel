@@ -82,4 +82,8 @@ dependencies {
     implementation("androidx.glance:glance-appwidget:1.1.1")
     implementation("androidx.work:work-runtime-ktx:2.9.1")
     implementation("com.google.android.gms:play-services-location:21.3.0")
+
+    testImplementation("junit:junit:4.13.2")
+    // Android's org.json only works on a phone; unit tests run on the computer.
+    testImplementation("org.json:json:20240303")
 }

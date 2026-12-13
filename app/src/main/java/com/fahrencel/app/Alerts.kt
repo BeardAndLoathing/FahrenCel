@@ -69,7 +69,8 @@ object Alerts {
 
         // 6. Freezing temperatures
         next24.firstOrNull { it.tempC <= 0.0 }?.let { first ->
-            val low = next24.minOf { it.tempC }
+            // Missing hours are NaN; skip them or the low prints as "–".
+            val low = next24.filterNot { it.tempC.isNaN() }.minOf { it.tempC }
             return Alert(
                 "Freezing from ${d.clock(first.time)}, low ${Units.both(low, cFirst)}",
                 AlertLevel.WARN, R.drawable.ic_severe_cold,
