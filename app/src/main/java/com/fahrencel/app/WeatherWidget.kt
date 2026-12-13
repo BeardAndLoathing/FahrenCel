@@ -165,14 +165,14 @@ private class GColors(
     /** Soft see-through panel behind forecast rows. */
     val panel: ColorProvider,
     private val iconFn: (Long) -> ColorProvider,
-    private val dayOnLight: Boolean,
-    private val nightOnLight: Boolean,
+    private val dayColors: ThemeColors,
+    private val nightColors: ThemeColors,
 ) {
     fun icon(tint: Long): ColorProvider = iconFn(tint)
 
     /** Temperature-colored text (icy blue to hot red). */
     fun temp(tempC: Double): ColorProvider =
-        dn(TempScale.forText(tempC, dayOnLight), TempScale.forText(tempC, nightOnLight))
+        dn(TempScale.forText(tempC, dayColors), TempScale.forText(tempC, nightColors))
 
     companion object {
         fun of(day: ThemeColors, night: ThemeColors) = GColors(
@@ -181,13 +181,13 @@ private class GColors(
             info = dn(day.info, night.info),
             warn = dn(day.warn, night.warn),
             danger = dn(day.danger, night.danger),
-            infoBg = dn(day.info.copy(alpha = 0.18f), night.info.copy(alpha = 0.18f)),
-            warnBg = dn(day.warn.copy(alpha = 0.18f), night.warn.copy(alpha = 0.18f)),
-            dangerBg = dn(day.danger.copy(alpha = 0.18f), night.danger.copy(alpha = 0.18f)),
+            infoBg = dn(day.infoBg, night.infoBg),
+            warnBg = dn(day.warnBg, night.warnBg),
+            dangerBg = dn(day.dangerBg, night.dangerBg),
             panel = dn(day.text.copy(alpha = 0.08f), night.text.copy(alpha = 0.08f)),
             iconFn = { t -> dn(day.icon(t), night.icon(t)) },
-            dayOnLight = day.darkText,
-            nightOnLight = night.darkText,
+            dayColors = day,
+            nightColors = night,
         )
 
         /** "Match my wallpaper": text colors come from the phone's own color palette. */
@@ -206,8 +206,8 @@ private class GColors(
                 dangerBg = dn(light.danger.copy(alpha = 0.18f), dark.danger.copy(alpha = 0.18f)),
                 panel = dn(Color.Black.copy(alpha = 0.06f), Color.White.copy(alpha = 0.08f)),
                 iconFn = { t -> if (natural) dn(light.icon(t), dark.icon(t)) else text },
-                dayOnLight = true,
-                nightOnLight = false,
+                dayColors = light,
+                nightColors = dark,
             )
         }
     }

@@ -15,6 +15,8 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.net.Uri
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.core.graphics.ColorUtils
 import androidx.exifinterface.media.ExifInterface
 import org.json.JSONArray
@@ -119,10 +121,17 @@ data class WidgetTheme(
     fun textColors(): ThemeColors {
         val dark = usesDarkText()
         return if (dark) {
-            ThemeColors(Color(0xFF14171F), Color(0xFF14171F).copy(alpha = 0.72f), true, naturalIcons)
+            ThemeColors(Color(0xFF14171F), Color(0xFF14171F).copy(alpha = 0.72f), true, naturalIcons, averageBg())
         } else {
-            ThemeColors(Color.White, Color.White.copy(alpha = 0.76f), false, naturalIcons)
+            ThemeColors(Color.White, Color.White.copy(alpha = 0.76f), false, naturalIcons, averageBg())
         }
+    }
+
+    /** The background's average color, or null when it can't be known (photo, wallpaper, mostly see-through). */
+    private fun averageBg(): Color? {
+        if (bgMode == BgMode.PHOTO || bgMode == BgMode.WALLPAPER || opacity < 0.45f) return null
+        val cs = colors.map { Color(it) }
+        return Color(cs.map { it.red }.average().toFloat(), cs.map { it.green }.average().toFloat(), cs.map { it.blue }.average().toFloat())
     }
 
     fun asCustom() = copy(id = "custom", name = "Custom", premium = true)
@@ -208,6 +217,8 @@ data class ThemeColors(
     val dim: Color,
     val darkText: Boolean,
     val naturalIcons: Boolean,
+    /** The background's average color; null when unknown, which leaves the accent colors as they are. */
+    val bg: Color? = null,
 ) {
     fun icon(tint: Long): Color = when {
         !naturalIcons -> text
@@ -215,9 +226,50 @@ data class ThemeColors(
         else -> Color(tint)
     }
 
-    val info: Color get() = if (darkText) Color(0xFF1565C0) else Color(0xFF90CAF9)
-    val warn: Color get() = if (darkText) Color(0xFFB45F06) else Color(0xFFFFB74D)
-    val danger: Color get() = if (darkText) Color(0xFFC62828) else Color(0xFFFF7A7A)
+    private val rawInfo get() = if (darkText) Color(0xFF1565C0) else Color(0xFF90CAF9)
+    private val rawWarn get() = if (darkText) Color(0xFFB45F06) else Color(0xFFFFB74D)
+    private val rawDanger get() = if (darkText) Color(0xFFC62828) else Color(0xFFFF7A7A)
+
+    // Warning text is small, so it needs 4.5:1 against the background.
+    val info: Color get() = readableOn(rawInfo, bg, text, 4.5f)
+    val warn: Color get() = readableOn(rawWarn, bg, text, 4.5f)
+    val danger: Color get() = readableOn(rawDanger, bg, text, 4.5f)
+
+    val infoBg: Color get() = pill(rawInfo, info)
+    val warnBg: Color get() = pill(rawWarn, warn)
+    val dangerBg: Color get() = pill(rawDanger, danger)
+
+    /** A soft tint of the warning color, or a neutral shade when that tint would vanish into the background. */
+    private fun pill(raw: Color, used: Color): Color = when {
+        raw == used -> raw.copy(alpha = 0.18f)
+        darkText -> Color.White.copy(alpha = 0.4f)
+        else -> Color.Black.copy(alpha = 0.22f)
+    }
+}
+
+/** How far apart two colors are in brightness, 1 (same) to 21 (black on white). */
+fun contrast(a: Color, b: Color): Float {
+    val la = a.luminance() + 0.05f
+    val lb = b.luminance() + 0.05f
+    return max(la, lb) / min(la, lb)
+}
+
+/**
+ * [accent], blended toward [text] just enough to reach [min] contrast on [bg], so it keeps
+ * some of its color. Unchanged when it already reads well or the background is unknown.
+ * On mid-tone backgrounds even plain text can't reach [min]; then 90% of the text's own contrast is enough.
+ */
+fun readableOn(accent: Color, bg: Color?, text: Color, min: Float): Color {
+    if (bg == null) return accent
+    val solid = text.copy(alpha = 1f)
+    val target = min(min, contrast(solid, bg) * 0.9f)
+    var c = accent
+    var t = 0f
+    while (contrast(c, bg) < target && t < 1f) {
+        t = (t + 0.1f).coerceAtMost(1f)
+        c = lerp(accent, solid, t)
+    }
+    return c
 }
 
 private fun c(v: Long): Int = v.toInt()
@@ -240,12 +292,12 @@ object TempScale {
         return ColorUtils.blendARGB(c0, c1, ((tempC - t0) / (t1 - t0)).toFloat())
     }
 
-    /** Version that reads well as text on a light (darkText) or dark background. */
-    fun forText(tempC: Double, onLight: Boolean): Color {
+    /** Version that reads well as text on the look [on]; big numbers need 3:1 against its background. */
+    fun forText(tempC: Double, on: ThemeColors): Color {
         val base = color(tempC)
-        val adjusted = if (onLight) ColorUtils.blendARGB(base, c(0xFF000000), 0.35f)
+        val adjusted = if (on.darkText) ColorUtils.blendARGB(base, c(0xFF000000), 0.35f)
         else ColorUtils.blendARGB(base, c(0xFFFFFFFF), 0.25f)
-        return Color(adjusted)
+        return readableOn(Color(adjusted), on.bg, on.text, 3f)
     }
 }
 
