@@ -621,7 +621,7 @@ private fun Square3(d: WeatherData, kelvin: Boolean) {
         Spacer(GlanceModifier.defaultWeight())
         when {
             st.showHourly -> HourlyStrip(d, 4)
-            st.showDaily -> DailyStrip(d, d.days.take(3))
+            st.showDaily -> DailyStrip(d)
         }
     }
 }
@@ -664,6 +664,8 @@ private fun RowScope.Stat(label: String, value: String, sub: String) {
 private fun Medium(d: WeatherData, alert: Alert?, kelvin: Boolean, cols: Int) {
     val st = LocalStyle.current
     val showAlert = st.showAlert && alert != null
+    // The forecast days always stay; a warning gets its own line only if there's room, else it moves into the header.
+    val alertLine = showAlert && (!st.showDaily || LocalSize.current.height.value >= 230f)
     val hasBottom = showAlert || st.showDaily
     val centered = !hasBottom && !st.showFeels && !st.showHiLo
     Column(
@@ -671,7 +673,7 @@ private fun Medium(d: WeatherData, alert: Alert?, kelvin: Boolean, cols: Int) {
         verticalAlignment = if (hasBottom) Alignment.Top else Alignment.CenterVertically,
         horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
     ) {
-        Header(d, centered)
+        Header(d, centered, if (showAlert && !alertLine) alert else null)
         Spacer(GlanceModifier.height(4.dp))
         MainBlock(
             d, kelvin,
@@ -680,11 +682,9 @@ private fun Medium(d: WeatherData, alert: Alert?, kelvin: Boolean, cols: Int) {
         )
         if (hasBottom) {
             Spacer(GlanceModifier.defaultWeight())
-            if (showAlert && alert != null) {
-                AlertLine(alert)
-            } else {
-                DailyStrip(d, d.days.take(if (cols >= 4) 4 else 3))
-            }
+            if (alertLine && alert != null) AlertLine(alert)
+            if (alertLine && st.showDaily) Spacer(GlanceModifier.height(6.dp))
+            if (st.showDaily) DailyStrip(d)
         }
     }
 }
@@ -717,7 +717,7 @@ private fun Large(d: WeatherData, alert: Alert?, kelvin: Boolean, cols: Int) {
             Spacer(GlanceModifier.defaultWeight())
             if (st.showHourly) HourlyStrip(d, if (cols >= 4) 5 else 4)
             if (st.showHourly && st.showDaily) Spacer(GlanceModifier.height(8.dp))
-            if (st.showDaily) DailyStrip(d, d.days.take(if (cols >= 4) 4 else 3))
+            if (st.showDaily) DailyStrip(d)
             if (st.showUpdated) {
                 T(
                     "Updated ${d.updatedClock()}", 9, color = LocalColors.current.dim,
@@ -731,7 +731,7 @@ private fun Large(d: WeatherData, alert: Alert?, kelvin: Boolean, cols: Int) {
 // ---- Shared pieces for the bigger layouts ----
 
 @Composable
-private fun Header(d: WeatherData, centered: Boolean) {
+private fun Header(d: WeatherData, centered: Boolean, alert: Alert? = null) {
     val st = LocalStyle.current
     if (centered) {
         if (st.showPlace) T(d.placeLabel ?: "Locating…", 11, bold = true, color = LocalColors.current.dim)
@@ -748,7 +748,17 @@ private fun Header(d: WeatherData, centered: Boolean) {
         } else {
             Spacer(GlanceModifier.defaultWeight())
         }
-        T(d.condition.label, 11, color = LocalColors.current.dim, align = TextAlign.End)
+        if (alert != null) {
+            val (fg, _) = alertColors(alert.level)
+            Icon(alert.icon, null, 12.dp, fg)
+            Spacer(GlanceModifier.width(3.dp))
+            T(alert.text, 11, color = fg, align = TextAlign.End)
+        } else if (System.currentTimeMillis() - d.updatedAtMillis > 3 * 3_600_000L) {
+            // Old weather says so, so it isn't mistaken for current numbers.
+            T("Updated ${d.updatedClock()}", 11, color = LocalColors.current.warn, align = TextAlign.End)
+        } else {
+            T(d.condition.label, 11, color = LocalColors.current.dim, align = TextAlign.End)
+        }
     }
 }
 
@@ -812,9 +822,12 @@ private fun HourlyStrip(d: WeatherData, count: Int) {
 }
 
 @Composable
-private fun DailyStrip(d: WeatherData, days: List<Day>) {
+private fun DailyStrip(d: WeatherData) {
+    // As many days as fit (about 54 dp each), 3 to 6.
+    val usable = LocalSize.current.width.value - 24f
+    val days = d.days.take((usable / 54f).toInt().coerceIn(3, 6))
     // "Wed 11/25" on one line where columns are wide enough; otherwise the date goes underneath.
-    val oneLine = (LocalSize.current.width.value - 24f) / days.size.coerceAtLeast(1) >= 60f
+    val oneLine = usable / days.size.coerceAtLeast(1) >= 60f
     Row(
         modifier = GlanceModifier
             .fillMaxWidth()

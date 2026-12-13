@@ -139,7 +139,7 @@ object WeatherRepository {
             "&hourly=temperature_2m,precipitation_probability,weather_code,is_day,visibility" +
             "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum," +
             "precipitation_probability_max,wind_gusts_10m_max,uv_index_max,sunrise,sunset" +
-            "&timezone=auto&timeformat=unixtime&forecast_days=6"
+            "&timezone=auto&timeformat=unixtime&forecast_days=7"
     )
 
     /** Current air quality and pollen. Optional: null on any failure. */

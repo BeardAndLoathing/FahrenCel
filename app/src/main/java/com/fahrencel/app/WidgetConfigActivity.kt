@@ -99,7 +99,8 @@ private fun WidgetEditorScreen(widgetId: Int, onDone: () -> Unit) {
     var placeId by remember { mutableStateOf(WidgetPrefs.placeFor(ctx, widgetId)) }
 
     // ---- Look: either this widget's own look (Pro) or the look shared by all widgets
-    var own by remember { mutableStateOf(isPro && ThemeStore.forWidget(ctx, widgetId) != null) }
+    // Pro: changes made here go to this widget only, unless the user turns sharing back on.
+    var own by remember { mutableStateOf(isPro) }
     var ownLook by remember { mutableStateOf(ThemeStore.forWidget(ctx, widgetId) ?: ThemeStore.global(ctx)) }
     var follow by remember { mutableStateOf(ThemeStore.followSystem(ctx)) }
     var editingDark by remember { mutableStateOf(false) }
