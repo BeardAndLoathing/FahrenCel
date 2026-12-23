@@ -6,9 +6,12 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.os.Build
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -92,6 +95,7 @@ object Places {
         val arr = JSONArray()
         list.forEach { arr.put(it.toJson()) }
         prefs(ctx).edit().putString("list", arr.toString()).apply()
+        WeatherStore.changed()
     }
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -138,7 +142,7 @@ object PlaceSearch {
     private fun fetch(name: String): List<Hit> {
         val q = URLEncoder.encode(name.trim(), "UTF-8")
         if (q.isEmpty()) return emptyList()
-        val body = WeatherRepository.httpGet(
+        val body = OpenMeteo.httpGet(
             "https://geocoding-api.open-meteo.com/v1/search?name=$q&count=20&language=en&format=json"
         )
         val arr = JSONObject(body).optJSONArray("results") ?: return emptyList()
@@ -201,6 +205,11 @@ object PlaceSearch {
 object WidgetPrefs {
     private const val PREFS = "widgets"
 
+    private val _pendingEdit = MutableStateFlow(0)
+
+    /** Changes when a widget was just added from the app; see [takePendingEdit]. */
+    val pendingEdit: StateFlow<Int> = _pendingEdit
+
     fun placeFor(ctx: Context, appWidgetId: Int): String {
         val id = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString("place_$appWidgetId", null) ?: return Places.HERE
@@ -220,9 +229,14 @@ object WidgetPrefs {
         clearPendingEdit(ctx, appWidgetId)
     }
 
+    /** After a move to a new phone, widgets get new IDs; carry their settings over. */
+    fun restored(ctx: Context, oldIds: IntArray, newIds: IntArray) =
+        moveWidgetKeys(ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE), listOf("place_", "emph_"), oldIds, newIds)
+
     /** Remembers a widget that was just added from the app, so its editor can open next. */
     fun setPendingEdit(ctx: Context, appWidgetId: Int) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt("pending_edit", appWidgetId).apply()
+        _pendingEdit.value = appWidgetId
     }
 
     /** Returns the waiting widget ID (once), or null. */
@@ -251,6 +265,22 @@ object WidgetPrefs {
     }
 }
 
+/** Applies [movedWidgetKeys] to saved settings. */
+fun moveWidgetKeys(p: SharedPreferences, prefixes: List<String>, oldIds: IntArray, newIds: IntArray) {
+    val e = p.edit()
+    // Putting null removes the key.
+    movedWidgetKeys(p.all, prefixes, oldIds, newIds).forEach { (k, v) -> e.putString(k, v) }
+    e.apply()
+}
+
+/**
+ * The changes that move "<prefix><old id>" text settings to the new IDs; null means remove.
+ * IDs can overlap (5 becomes 6 while 6 becomes 7), so every value comes from [saved], never from a change.
+ */
+internal fun movedWidgetKeys(saved: Map<String, *>, prefixes: List<String>, oldIds: IntArray, newIds: IntArray): Map<String, String?> =
+    prefixes.flatMap { pre -> oldIds.map { "$pre$it" to null } }.toMap() +
+        prefixes.flatMap { pre -> oldIds.zip(newIds).map { (old, new) -> "$pre$new" to saved["$pre$old"] as? String } }
+
 /** Asks the launcher to drop a new widget on the home screen for a given place. */
 object WidgetPin {
     const val EXTRA_PLACE = "place_id"
@@ -278,6 +308,7 @@ class PinResultReceiver : BroadcastReceiver() {
         WidgetPrefs.setPlace(context, widgetId, placeId)
         // Open this widget's editor when the app is back on screen.
         WidgetPrefs.setPendingEdit(context, widgetId)
+        WeatherScheduler.refreshIfOld(context)
         val pending = goAsync()
         CoroutineScope(Dispatchers.Default).launch {
             try {

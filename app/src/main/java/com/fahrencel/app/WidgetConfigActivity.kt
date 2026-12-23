@@ -49,6 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 
 /**
@@ -91,6 +92,7 @@ private fun WidgetEditorScreen(widgetId: Int, onDone: () -> Unit) {
     var showSearch by remember { mutableStateOf(false) }
     var showPro by remember { mutableStateOf(false) }
     var toRemove by remember { mutableStateOf<Place?>(null) }
+    val version by WeatherStore.version.collectAsStateWithLifecycle()
     val cells = remember { PlacedWidgets.cells(ctx, widgetId) }
 
     // ---- Place
@@ -143,6 +145,8 @@ private fun WidgetEditorScreen(widgetId: Int, onDone: () -> Unit) {
         placeId = id
         WidgetPrefs.setPlace(ctx, widgetId, id)
         redraw()
+        // Cities that aren't on a widget aren't refreshed in the background, so this one may be old.
+        WeatherScheduler.refreshIfOld(ctx)
     }
 
     val pickPhoto = rememberPhotoPicker { name ->
@@ -184,7 +188,7 @@ private fun WidgetEditorScreen(widgetId: Int, onDone: () -> Unit) {
                             rows = cells.second,
                             theme = previewLook,
                             placeId = placeId,
-                            refreshKey = style,
+                            refreshKey = style to version,
                             emphasis = ownEmphasis,
                         )
                     }
@@ -380,7 +384,6 @@ private fun WidgetEditorScreen(widgetId: Int, onDone: () -> Unit) {
                 showSearch = false
                 placesTick++
                 choosePlace(p.id)
-                WeatherScheduler.refreshNow(ctx)
             },
             onDismiss = { showSearch = false },
         )

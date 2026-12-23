@@ -21,7 +21,6 @@ open class WeatherWidgetReceiver : GlanceAppWidgetReceiver() {
     override fun onEnabled(context: Context) {
         super.onEnabled(context)
         WeatherScheduler.schedulePeriodic(context)
-        WeatherScheduler.refreshNow(context)
     }
 
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
@@ -34,11 +33,17 @@ open class WeatherWidgetReceiver : GlanceAppWidgetReceiver() {
 
     /**
      * The home screen calls this every 4 hours (updatePeriodMillis in the widget XML), and
-     * when a widget is added. A backup for phones whose battery savers stop the 30-minute job.
+     * when a widget is added. A backup for phones whose battery savers stop the hourly job.
      */
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         super.onUpdate(context, appWidgetManager, appWidgetIds)
-        WeatherScheduler.refreshNow(context)
+        WeatherScheduler.refreshIfOld(context)
+    }
+
+    override fun onRestored(context: Context, oldWidgetIds: IntArray, newWidgetIds: IntArray) {
+        WidgetPrefs.restored(context, oldWidgetIds, newWidgetIds)
+        ThemeStore.restored(context, oldWidgetIds, newWidgetIds)
+        super.onRestored(context, oldWidgetIds, newWidgetIds)
     }
 
     override fun onDisabled(context: Context) {

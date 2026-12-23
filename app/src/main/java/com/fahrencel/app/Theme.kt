@@ -386,13 +386,36 @@ object Themes {
     val all = free + pro
 
     /** Colors offered in the custom editor. */
-    val swatches: List<Int> = listOf(
-        0xFF000000, 0xFF1B1F2A, 0xFF37474F, 0xFF78909C, 0xFFECEFF1, 0xFFFFFFFF,
-        0xFFB71C1C, 0xFFE53935, 0xFFFF7043, 0xFFFFA726, 0xFFFFD54F, 0xFFFFF59D,
-        0xFF1B5E20, 0xFF43A047, 0xFF9CCC65, 0xFF00897B, 0xFF4DD0E1,
-        0xFF0D47A1, 0xFF1E88E5, 0xFF64B5F6, 0xFF283593, 0xFF5E35B1, 0xFF9575CD,
-        0xFF8E24AA, 0xFFD81B60, 0xFFF48FB1, 0xFF6D4C41, 0xFFD7B98E,
-    ).map { c(it) }
+    val swatches: List<Pair<String, Int>> = listOf(
+        "Black" to 0xFF000000,
+        "Midnight" to 0xFF1B1F2A,
+        "Slate" to 0xFF37474F,
+        "Gray" to 0xFF78909C,
+        "Pale gray" to 0xFFECEFF1,
+        "White" to 0xFFFFFFFF,
+        "Dark red" to 0xFFB71C1C,
+        "Red" to 0xFFE53935,
+        "Coral" to 0xFFFF7043,
+        "Orange" to 0xFFFFA726,
+        "Yellow" to 0xFFFFD54F,
+        "Pale yellow" to 0xFFFFF59D,
+        "Dark green" to 0xFF1B5E20,
+        "Green" to 0xFF43A047,
+        "Light green" to 0xFF9CCC65,
+        "Teal" to 0xFF00897B,
+        "Aqua" to 0xFF4DD0E1,
+        "Navy" to 0xFF0D47A1,
+        "Blue" to 0xFF1E88E5,
+        "Light blue" to 0xFF64B5F6,
+        "Indigo" to 0xFF283593,
+        "Purple" to 0xFF5E35B1,
+        "Lavender" to 0xFF9575CD,
+        "Violet" to 0xFF8E24AA,
+        "Pink" to 0xFFD81B60,
+        "Light pink" to 0xFFF48FB1,
+        "Brown" to 0xFF6D4C41,
+        "Sand" to 0xFFD7B98E,
+    ).map { (name, color) -> name to c(color) }
 }
 
 /** Pro status. Real purchases arrive in stage 3; for now a developer switch unlocks it. */
@@ -453,6 +476,9 @@ object ThemeStore {
         if (t == null) e.remove("widget_$appWidgetId") else e.putString("widget_$appWidgetId", t.toJson())
         e.apply()
     }
+
+    fun restored(ctx: Context, oldIds: IntArray, newIds: IntArray) =
+        moveWidgetKeys(prefs(ctx), listOf("widget_"), oldIds, newIds)
 
     /** Every saved look (main, dark, per widget) as raw JSON. */
     fun savedJson(ctx: Context): List<String> = prefs(ctx).all.values.filterIsInstance<String>()
@@ -633,10 +659,19 @@ object ThemeRender {
         canvas.drawRect(0f, 0f, w, h, paint)
     }
 
+    /** Reads a photo at roughly the size needed, not at full size, to save memory and battery. */
+    private fun decodeFor(f: File, w: Float, h: Float): Bitmap? {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(f.absolutePath, o)
+        var sample = 1
+        while (o.outWidth / (sample * 2) >= w && o.outHeight / (sample * 2) >= h) sample *= 2
+        return BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+
     private fun drawPhoto(ctx: Context, canvas: Canvas, t: WidgetTheme, w: Float, h: Float) {
         val src = t.photo?.let { name ->
             val f = PhotoStore.file(ctx, name)
-            if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
+            if (f.exists()) decodeFor(f, w, h) else null
         }
         if (src == null) {
             canvas.drawColor(c(0xFF444A55))

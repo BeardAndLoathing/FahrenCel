@@ -1,5 +1,6 @@
 package com.fahrencel.app
 
+import android.annotation.SuppressLint
 import android.appwidget.AppWidgetManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -8,6 +9,7 @@ import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.content.Context
 import android.content.res.Configuration
+import androidx.annotation.ColorRes
 import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -77,6 +79,7 @@ class WeatherWidget : GlanceAppWidget() {
             CompositionLocalProvider(
                 LocalColors provides snap.colors(),
                 LocalStyle provides snap.style,
+                LocalNote provides snap.note,
             ) {
                 WidgetRoot(snap)
             }
@@ -98,6 +101,7 @@ private class Snapshot(
     val isNight: Boolean,
     /** Shows "My location" but the phone's location has never been known. */
     val needsLocation: Boolean,
+    val note: Note?,
 ) {
     val current: WidgetTheme get() = if (isNight) night else day
 
@@ -143,7 +147,29 @@ private class Snapshot(
                 night = ThemeRender.effective(looks.night, data, nowSec),
                 isNight = night,
                 needsLocation = placeId == Places.HERE && WeatherStore.loadLocation(ctx) == null,
+                note = if (preview != null) null else {
+                    Note.of(RefreshStatus.get(ctx), RefreshStatus.startedAt(ctx), data?.updatedAtMillis, System.currentTimeMillis())
+                },
             )
+        }
+    }
+}
+
+/** Something to say about how fresh the weather is. It takes the place name's or condition's spot. */
+data class Note(val text: String, val warn: Boolean) {
+    companion object {
+        /** [updatedAt] is null when there is no weather yet. */
+        fun of(state: RefreshState, startedAt: Long, updatedAt: Long?, now: Long): Note? {
+            val hours = updatedAt?.let { (now - it) / 3_600_000L } ?: 0
+            return when {
+                state == RefreshState.UPDATING -> Note("Updating…", warn = false)
+                state == RefreshState.OFFLINE -> Note("No internet", warn = true)
+                // Another place may have failed; only say so if this one is still old.
+                state == RefreshState.FAILED && (updatedAt == null || updatedAt < startedAt) -> Note("Not updated", warn = true)
+                hours >= 48 -> Note("${hours / 24} days old", warn = true)
+                hours >= 3 -> Note("$hours hours old", warn = true)
+                else -> null
+            }
         }
     }
 }
@@ -151,6 +177,10 @@ private class Snapshot(
 /** A color that can differ between light and dark mode. */
 private fun dn(day: Color, night: Color): ColorProvider =
     if (day == night) ColorProvider(day) else DayNightColorProvider(day = day, night = night)
+
+/** A color resource, so the launcher itself follows wallpaper and dark-mode changes. Glance has no public way to say this. */
+@SuppressLint("RestrictedApi")
+private fun fromResource(@ColorRes id: Int): ColorProvider = ColorProvider(id)
 
 /** Widget colors, ready for light and dark mode. */
 private class GColors(
@@ -194,10 +224,10 @@ private class GColors(
         fun wallpaper(natural: Boolean): GColors {
             val light = ThemeColors(Color.Black, Color.Black, darkText = true, naturalIcons = natural)
             val dark = ThemeColors(Color.White, Color.White, darkText = false, naturalIcons = natural)
-            val text = ColorProvider(R.color.dw_wall_text)
+            val text = fromResource(R.color.dw_wall_text)
             return GColors(
                 text = text,
-                dim = ColorProvider(R.color.dw_wall_dim),
+                dim = fromResource(R.color.dw_wall_dim),
                 info = dn(light.info, dark.info),
                 warn = dn(light.warn, dark.warn),
                 danger = dn(light.danger, dark.danger),
@@ -216,6 +246,7 @@ private class GColors(
 private val LocalColors = staticCompositionLocalOf {
     Themes.MIDNIGHT.textColors().let { GColors.of(it, it) }
 }
+private val LocalNote = staticCompositionLocalOf<Note?> { null }
 private val LocalStyle = staticCompositionLocalOf { WidgetStyle() }
 
 /** Text color and background tint for a warning line. */
@@ -233,6 +264,9 @@ private fun solid(t: WidgetTheme): Color = Color(t.colors[0]).copy(alpha = t.opa
 
 // ================= Small building blocks =================
 
+/** Anything smaller is too hard to read on a home screen. */
+private const val MIN_TEXT = 10
+
 @Composable
 private fun T(
     text: String,
@@ -247,7 +281,7 @@ private fun T(
         modifier = modifier,
         style = TextStyle(
             color = color,
-            fontSize = size.sp,
+            fontSize = size.coerceAtLeast(MIN_TEXT).sp,
             fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
             textAlign = align,
             fontFamily = FontFamily(LocalStyle.current.font.family),
@@ -318,9 +352,21 @@ private fun HeroTemps(d: WeatherData, kelvin: Boolean, big: Int, small: Int, sta
     }
 }
 
-/** The place name with a pin, if the style shows it. */
+@Composable
+private fun NoteText(n: Note, size: Int, modifier: GlanceModifier = GlanceModifier, align: TextAlign = TextAlign.Start) =
+    T(n.text, size, bold = true, color = if (n.warn) LocalColors.current.warn else LocalColors.current.dim, modifier = modifier, align = align)
+
+/** Shows that a tap refreshes. The whole widget reacts to the tap, so this can stay small. */
+@Composable
+private fun RefreshIcon() = Icon(R.drawable.ic_refresh, "Refresh weather", 14.dp, LocalColors.current.dim)
+
+/** The place name with a pin, if the style shows it; a [Note] replaces it when there is one. */
 @Composable
 private fun CityLine(d: WeatherData, size: Int, center: Boolean = false) {
+    LocalNote.current?.let {
+        NoteText(it, size, if (center) GlanceModifier.fillMaxWidth() else GlanceModifier, if (center) TextAlign.Center else TextAlign.Start)
+        return
+    }
     if (!LocalStyle.current.showPlace) return
     val name = d.city ?: d.area ?: return
     Row(
@@ -341,6 +387,11 @@ private fun Divider(top: Dp = 0.dp, bottom: Dp = 0.dp) {
     Box(GlanceModifier.fillMaxWidth().height(1.dp).background(LocalColors.current.panel)) {}
     Spacer(GlanceModifier.height(bottom))
 }
+
+/** The widget's height in dp, less when the phone's text size is turned up, since text then needs more room. */
+@Composable
+private fun scaledHeight(): Float =
+    LocalSize.current.height.value / LocalContext.current.resources.configuration.fontScale.coerceAtLeast(1f)
 
 /** "66°F" -> "66°", for narrow spots that say the unit once. */
 private fun String.noUnit(): String = removeSuffix("F").removeSuffix("C")
@@ -366,7 +417,7 @@ private fun WidgetRoot(snap: Snapshot) {
     val pad = if (cols == 1 || rows == 1) 8.dp else 12.dp
 
     val background = when {
-        theme.bgMode == BgMode.WALLPAPER -> GlanceModifier.background(ColorProvider(R.color.dw_wall_bg))
+        theme.bgMode == BgMode.WALLPAPER -> GlanceModifier.background(fromResource(R.color.dw_wall_bg))
         snap.liveDayNight -> GlanceModifier.background(dn(solid(snap.day), solid(snap.night)))
         theme.needsBaseBitmap -> GlanceModifier.background(
             ImageProvider(ThemeRender.baseBitmap(ctx, theme, wDp, hDp)),
@@ -410,7 +461,7 @@ private fun WidgetRoot(snap: Snapshot) {
         ) {
             if (data == null) {
                 T(
-                    if (snap.needsLocation) "Allow location or pick a city" else "Tap to load weather",
+                    if (snap.needsLocation) "Allow location or pick a city" else snap.note?.text ?: "Tap to load weather",
                     12,
                     align = TextAlign.Center,
                 )
@@ -436,10 +487,13 @@ private fun WidgetRoot(snap: Snapshot) {
 @Composable
 private fun Tiny(d: WeatherData, kelvin: Boolean) {
     Column(modifier = GlanceModifier.fillMaxSize()) {
-        ConditionIcon(d.condition, 18.dp)
+        // No room for both, so a note takes the icon's place. With large text, both temperatures come first.
+        val note = LocalNote.current
+        val short = scaledHeight() < 80f
+        if (note != null) NoteText(note, 10) else if (!short) ConditionIcon(d.condition, 18.dp)
         Spacer(GlanceModifier.defaultWeight())
-        HeroTemps(d, kelvin, if (kelvin) 18 else 21, 12, stacked = true)
-        if (!kelvin) CityLine(d, 9)
+        HeroTemps(d, kelvin, if (kelvin) 18 else if (short && note != null) 17 else 21, 12, stacked = true)
+        if (!kelvin && LocalNote.current == null && scaledHeight() >= 98f) CityLine(d, 10)
     }
 }
 
@@ -448,32 +502,24 @@ private fun Tiny(d: WeatherData, kelvin: Boolean) {
 @Composable
 private fun Tower(d: WeatherData, kelvin: Boolean, rows: Int) {
     val st = LocalStyle.current
+    // Room for forecast rows under the current weather (about 175 dp).
+    val days = rows >= 4 && st.showDaily
+    val room = (scaledHeight() - 175f) / (if (days && st.showHourly) 2 else 1)
+    // Glance shows at most 10 items in one column, so each part gets a column of its own.
     Column(modifier = GlanceModifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-        CityLine(d, 9, center = true)
-        Spacer(GlanceModifier.height(6.dp))
-        ConditionIcon(d.condition, 30.dp)
-        Spacer(GlanceModifier.height(4.dp))
-        HeroTemps(d, kelvin, if (kelvin) 18 else 22, 12, stacked = true, center = true)
-        if (rows == 2) {
-            Spacer(GlanceModifier.defaultWeight())
-            if (st.showHiLo) {
-                Divider(bottom = 5.dp)
-                HiLoLines(d)
-            }
-        } else {
+        Column(GlanceModifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            CityLine(d, 10, center = true)
             Spacer(GlanceModifier.height(6.dp))
-            HiLoLines(d)
+            ConditionIcon(d.condition, 30.dp)
+            Spacer(GlanceModifier.height(4.dp))
+            HeroTemps(d, kelvin, if (kelvin) 18 else 22, 12, stacked = true, center = true)
+        }
+        Spacer(GlanceModifier.defaultWeight())
+        Column(GlanceModifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) { HiLoLines(d) }
+        if (rows > 2) {
             Spacer(GlanceModifier.defaultWeight())
-            if (st.showHourly) {
-                Divider(bottom = 4.dp)
-                SectionLabel("Next hours")
-                HourRows(d, 4)
-            }
-            if (rows >= 4 && st.showDaily) {
-                Divider(top = 4.dp, bottom = 4.dp)
-                SectionLabel(if (cf()) "Days °C" else "Days °F")
-                DayRows(d, 4)
-            }
+            if (st.showHourly) HourRows(d, (room / 32f).toInt().coerceIn(1, 6))
+            if (days) DayRows(d, (room / 48f).toInt().coerceIn(1, 6))
         }
     }
 }
@@ -486,44 +532,49 @@ private fun HiLoLines(d: WeatherData) {
     T(b, 9, color = LocalColors.current.dim, align = TextAlign.Center)
 }
 
-@Composable
-private fun SectionLabel(text: String) {
-    T(text.uppercase(), 8, color = LocalColors.current.dim)
-    Spacer(GlanceModifier.height(3.dp))
-}
-
 /** Next hour, then every 3 hours (same as the hourly strip). */
 private fun nextHours(d: WeatherData, n: Int): List<Hour> =
     d.hours.drop(1).filterIndexed { i, _ -> i % 3 == 0 }.take(n)
 
+/** Time and icon on the left, both temperatures on the right. */
 @Composable
 private fun HourRows(d: WeatherData, n: Int) {
-    nextHours(d, n).forEach { h ->
-        Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            T(d.clock(h.time), 9, color = LocalColors.current.dim)
-            Spacer(GlanceModifier.defaultWeight())
-            ConditionIcon(Condition.fromCode(h.code, h.isDay), 14.dp)
-            Spacer(GlanceModifier.width(4.dp))
-            TempT(Units.pair(h.tempC, cf()).first.noUnit(), h.tempC, 10)
+    Column(GlanceModifier.fillMaxWidth()) {
+        Divider(bottom = 4.dp)
+        nextHours(d, n).forEach { h ->
+            val (a, b) = Units.pair(h.tempC, cf())
+            Row(GlanceModifier.fillMaxWidth().padding(bottom = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column {
+                    T(d.clock(h.time), 10, color = LocalColors.current.dim)
+                    ConditionIcon(Condition.fromCode(h.code, h.isDay), 14.dp)
+                }
+                Spacer(GlanceModifier.defaultWeight())
+                Column(horizontalAlignment = Alignment.End) {
+                    TempT(a, h.tempC, 11)
+                    TempT(b, h.tempC, 10, secondary = true)
+                }
+            }
         }
-        Spacer(GlanceModifier.height(3.dp))
     }
 }
 
+/** Day and icon, then high/low in both units underneath. */
 @Composable
 private fun DayRows(d: WeatherData, n: Int) {
-    d.days.take(n).forEach { day ->
-        Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column {
-                T(d.dayName(day.time), 9, bold = true)
-                T(d.shortDate(day.time), 8, color = LocalColors.current.dim)
+    Column(GlanceModifier.fillMaxWidth()) {
+        Divider(bottom = 4.dp)
+        d.days.take(n).forEach { day ->
+            val (a, b) = Units.hiLoPair(day.hiC, day.loC, cf())
+            Column(GlanceModifier.fillMaxWidth().padding(bottom = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    T(d.dayName(day.time), 10, bold = true)
+                    Spacer(GlanceModifier.width(4.dp))
+                    ConditionIcon(Condition.fromCode(day.code, isDay = true), 14.dp)
+                }
+                TempT(a, day.hiC, 11)
+                TempT(b, day.hiC, 10, secondary = true)
             }
-            Spacer(GlanceModifier.defaultWeight())
-            ConditionIcon(Condition.fromCode(day.code, isDay = true), 14.dp)
-            Spacer(GlanceModifier.width(4.dp))
-            T(Units.hiLoPair(day.hiC, day.loC, cf()).first.removeSuffix("°F").removeSuffix("°C"), 10)
         }
-        Spacer(GlanceModifier.height(3.dp))
     }
 }
 
@@ -532,10 +583,11 @@ private fun DayRows(d: WeatherData, n: Int) {
 @Composable
 private fun Strip2(d: WeatherData, kelvin: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        ConditionIcon(d.condition, 38.dp)
-        Spacer(GlanceModifier.width(10.dp))
+        ConditionIcon(d.condition, 28.dp)
+        Spacer(GlanceModifier.width(8.dp))
         Column {
-            HeroTemps(d, kelvin, if (kelvin) 20 else 26, 14, stacked = false)
+            // Small enough that "102°F 39°C" fits; both units always have to show.
+            HeroTemps(d, kelvin, if (kelvin) 16 else 21, 14, stacked = false)
             T(d.condition.label, 11, color = LocalColors.current.dim)
             CityLine(d, 10)
         }
@@ -552,10 +604,11 @@ private fun Strip3(d: WeatherData, kelvin: Boolean) {
         Spacer(GlanceModifier.width(10.dp))
         Column {
             HeroTemps(d, kelvin, if (kelvin) 22 else 28, 15, stacked = false)
-            if (st.showHiLo) {
+            val short = scaledHeight() < 80f // room for only one more line
+            if (st.showHiLo && !(short && LocalNote.current != null)) {
                 T("H ${Units.both(d.today.hiC, cf())}   L ${Units.both(d.today.loC, cf())}", 11, color = LocalColors.current.dim)
             }
-            T(
+            LocalNote.current?.let { NoteText(it, 11) } ?: if (short && st.showHiLo) Unit else T(
                 listOfNotNull(d.condition.label, if (st.showPlace) d.city else null).joinToString(" · "),
                 11, color = LocalColors.current.dim,
             )
@@ -572,8 +625,8 @@ private fun Strip4(d: WeatherData, kelvin: Boolean) {
         ConditionIcon(d.condition, 40.dp)
         Spacer(GlanceModifier.width(10.dp))
         Column(modifier = GlanceModifier.defaultWeight()) {
-            HeroTemps(d, kelvin, if (kelvin) 24 else 32, 16, stacked = false)
-            if (st.showFeels) T("Feels ${Units.both(d.feelsC, cf())}", 11, color = LocalColors.current.dim)
+            HeroTemps(d, kelvin, if (kelvin) 22 else 28, 16, stacked = false)
+            if (st.showFeels && !(st.showHiLo && scaledHeight() < 80f)) T("Feels ${Units.both(d.feelsC, cf())}", 11, color = LocalColors.current.dim)
             if (st.showHiLo) {
                 T("H ${Units.both(d.today.hiC, cf())}   L ${Units.both(d.today.loC, cf())}", 11, color = LocalColors.current.dim)
             }
@@ -581,7 +634,9 @@ private fun Strip4(d: WeatherData, kelvin: Boolean) {
         Spacer(GlanceModifier.width(6.dp))
         Column(horizontalAlignment = Alignment.End) {
             if (st.showPlace) d.city?.let { T(it, 12, bold = true, align = TextAlign.End) }
-            T(d.condition.label, 11, color = LocalColors.current.dim, align = TextAlign.End)
+            LocalNote.current?.let { NoteText(it, 11, align = TextAlign.End) }
+                ?: T(d.condition.label, 11, color = LocalColors.current.dim, align = TextAlign.End)
+            RefreshIcon()
         }
     }
 }
@@ -590,14 +645,19 @@ private fun Strip4(d: WeatherData, kelvin: Boolean) {
 
 @Composable
 private fun SquareTop(d: WeatherData, kelvin: Boolean) {
-    CityLine(d, 10)
+    val short = scaledHeight() < 205f
+    Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Box(GlanceModifier.defaultWeight()) { CityLine(d, 11) }
+        RefreshIcon()
+    }
     Spacer(GlanceModifier.height(6.dp))
     Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(modifier = GlanceModifier.defaultWeight()) {
-            HeroTemps(d, kelvin, if (kelvin) 28 else 34, 16, stacked = true)
+            HeroTemps(d, kelvin, if (kelvin) (if (short) 22 else 28) else if (short) 28 else 34, 16, stacked = true)
         }
         ConditionIcon(d.condition, 46.dp)
     }
+    if (short) return // the icon already says it
     Spacer(GlanceModifier.height(3.dp))
     T(d.condition.label, 11, color = LocalColors.current.dim)
 }
@@ -664,10 +724,14 @@ private fun RowScope.Stat(label: String, value: String, sub: String) {
 private fun Medium(d: WeatherData, alert: Alert?, kelvin: Boolean, cols: Int) {
     val st = LocalStyle.current
     val showAlert = st.showAlert && alert != null
+    // On short widgets, drop "Feels" first, then the forecast, rather than cutting text off.
+    val room = scaledHeight()
+    val showDaily = st.showDaily && room >= 172f
+    val showFeels = st.showFeels && (!showDaily || room >= 195f)
     // The forecast days always stay; a warning gets its own line only if there's room, else it moves into the header.
-    val alertLine = showAlert && (!st.showDaily || LocalSize.current.height.value >= 230f)
-    val hasBottom = showAlert || st.showDaily
-    val centered = !hasBottom && !st.showFeels && !st.showHiLo
+    val alertLine = showAlert && (!showDaily || room >= 230f)
+    val hasBottom = showAlert || showDaily
+    val centered = !hasBottom && !showFeels && !st.showHiLo
     Column(
         modifier = GlanceModifier.fillMaxSize(),
         verticalAlignment = if (hasBottom) Alignment.Top else Alignment.CenterVertically,
@@ -679,12 +743,13 @@ private fun Medium(d: WeatherData, alert: Alert?, kelvin: Boolean, cols: Int) {
             d, kelvin,
             iconSize = 44.dp,
             tempSize = if (cols >= 4) (if (kelvin) 28 else 36) else (if (kelvin) 24 else 32),
+            showFeels = showFeels,
         )
         if (hasBottom) {
             Spacer(GlanceModifier.defaultWeight())
-            if (alertLine && alert != null) AlertLine(alert)
-            if (alertLine && st.showDaily) Spacer(GlanceModifier.height(6.dp))
-            if (st.showDaily) DailyStrip(d)
+            if (alertLine) AlertLine(alert!!)
+            if (alertLine && showDaily) Spacer(GlanceModifier.height(6.dp))
+            if (showDaily) DailyStrip(d, showDate = room >= 190f)
         }
     }
 }
@@ -695,32 +760,38 @@ private fun Medium(d: WeatherData, alert: Alert?, kelvin: Boolean, cols: Int) {
 private fun Large(d: WeatherData, alert: Alert?, kelvin: Boolean, cols: Int) {
     val st = LocalStyle.current
     val showAlert = st.showAlert && alert != null
-    val hasBottom = st.showHourly || st.showDaily || st.showUpdated
-    val centered = !hasBottom && !showAlert && !st.showFeels && !st.showHiLo
+    // What the main parts need, in dp. Extras are added only while they fit, so nothing gets cut off.
+    val spare = scaledHeight() - 115f - (if (st.showHourly) 77f else 0f) - (if (st.showDaily) (if (cols >= 4) 71f else 84f) else 0f)
+    val showFeels = st.showFeels && spare >= 15f
+    val alertLine = showAlert && spare >= 50f
+    val showUpdated = st.showUpdated && spare >= (if (alertLine) 68f else 33f)
+    val hasBottom = st.showHourly || st.showDaily || showUpdated
+    val centered = !hasBottom && !showAlert && !showFeels && !st.showHiLo
     Column(
         modifier = GlanceModifier.fillMaxSize(),
         verticalAlignment = if (hasBottom) Alignment.Top else Alignment.CenterVertically,
         horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
     ) {
-        Header(d, centered)
+        Header(d, centered, if (showAlert && !alertLine) alert else null)
         Spacer(GlanceModifier.height(6.dp))
         MainBlock(
             d, kelvin,
             iconSize = 52.dp,
             tempSize = if (cols >= 4) (if (kelvin) 30 else 40) else (if (kelvin) 26 else 34),
+            showFeels = showFeels,
         )
-        if (showAlert && alert != null) {
+        if (alertLine) {
             Spacer(GlanceModifier.height(8.dp))
-            AlertLine(alert)
+            AlertLine(alert!!)
         }
         if (hasBottom) {
             Spacer(GlanceModifier.defaultWeight())
             if (st.showHourly) HourlyStrip(d, if (cols >= 4) 5 else 4)
             if (st.showHourly && st.showDaily) Spacer(GlanceModifier.height(8.dp))
             if (st.showDaily) DailyStrip(d)
-            if (st.showUpdated) {
+            if (showUpdated) {
                 T(
-                    "Updated ${d.updatedClock()}", 9, color = LocalColors.current.dim,
+                    "Updated ${d.updatedClock()}", 10, color = LocalColors.current.dim,
                     modifier = GlanceModifier.fillMaxWidth().padding(top = 4.dp), align = TextAlign.Center,
                 )
             }
@@ -734,43 +805,54 @@ private fun Large(d: WeatherData, alert: Alert?, kelvin: Boolean, cols: Int) {
 private fun Header(d: WeatherData, centered: Boolean, alert: Alert? = null) {
     val st = LocalStyle.current
     if (centered) {
-        if (st.showPlace) T(d.placeLabel ?: "Locating…", 11, bold = true, color = LocalColors.current.dim)
+        LocalNote.current?.let { NoteText(it, 11) }
+            ?: if (st.showPlace) T(d.placeLabel ?: "Locating…", 11, bold = true, color = LocalColors.current.dim) else Unit
         return
     }
     Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        if (st.showPlace) {
+        // A warning needs the room more than the place name does.
+        val alertAlone = alert != null && LocalNote.current == null &&
+            (LocalSize.current.width.value < 300f || alert.text.length > 40)
+        if (alertAlone) {
+            Unit
+        } else if (st.showPlace) {
             Icon(R.drawable.ic_location_on, null, 12.dp, LocalColors.current.dim)
             Spacer(GlanceModifier.width(3.dp))
             T(
-                d.placeLabel ?: "Locating…", 11, bold = true, color = LocalColors.current.dim,
+                (if (alert != null) d.city else null) ?: d.placeLabel ?: "Locating…", 11, bold = true, color = LocalColors.current.dim,
                 modifier = GlanceModifier.defaultWeight(),
             )
         } else {
             Spacer(GlanceModifier.defaultWeight())
         }
-        if (alert != null) {
+        val note = LocalNote.current
+        if (note != null) {
+            NoteText(note, 11, align = TextAlign.End)
+        } else if (alert != null) {
             val (fg, _) = alertColors(alert.level)
             Icon(alert.icon, null, 12.dp, fg)
             Spacer(GlanceModifier.width(3.dp))
-            T(alert.text, 11, color = fg, align = TextAlign.End)
-        } else if (System.currentTimeMillis() - d.updatedAtMillis > 3 * 3_600_000L) {
-            // Old weather says so, so it isn't mistaken for current numbers.
-            T("Updated ${d.updatedClock()}", 11, color = LocalColors.current.warn, align = TextAlign.End)
+            T(
+                alert.text, 11, color = fg, align = if (alertAlone) TextAlign.Start else TextAlign.End,
+                modifier = if (alertAlone) GlanceModifier.defaultWeight() else GlanceModifier,
+            )
         } else {
             T(d.condition.label, 11, color = LocalColors.current.dim, align = TextAlign.End)
         }
+        Spacer(GlanceModifier.width(6.dp))
+        RefreshIcon()
     }
 }
 
 @Composable
-private fun MainBlock(d: WeatherData, kelvin: Boolean, iconSize: Dp, tempSize: Int) {
+private fun MainBlock(d: WeatherData, kelvin: Boolean, iconSize: Dp, tempSize: Int, showFeels: Boolean = LocalStyle.current.showFeels) {
     val st = LocalStyle.current
     Row(verticalAlignment = Alignment.CenterVertically) {
         ConditionIcon(d.condition, iconSize)
         Spacer(GlanceModifier.width(12.dp))
         Column {
             HeroTemps(d, kelvin, tempSize, (tempSize * 0.47f).toInt().coerceAtLeast(13), stacked = false)
-            if (st.showFeels) T("Feels ${Units.both(d.feelsC, cf())}", 11, color = LocalColors.current.dim)
+            if (showFeels) T("Feels ${Units.both(d.feelsC, cf())}", 11, color = LocalColors.current.dim)
             if (st.showHiLo) {
                 T("H ${Units.both(d.today.hiC, cf())}   L ${Units.both(d.today.loC, cf())}", 11, color = LocalColors.current.dim)
             }
@@ -822,7 +904,7 @@ private fun HourlyStrip(d: WeatherData, count: Int) {
 }
 
 @Composable
-private fun DailyStrip(d: WeatherData) {
+private fun DailyStrip(d: WeatherData, showDate: Boolean = true) {
     // As many days as fit (about 54 dp each), 3 to 6.
     val usable = LocalSize.current.width.value - 24f
     val days = d.days.take((usable / 54f).toInt().coerceIn(3, 6))
@@ -844,7 +926,7 @@ private fun DailyStrip(d: WeatherData) {
                     T("${d.dayName(day.time)} ${d.shortDate(day.time)}", 10, bold = true)
                 } else {
                     T(d.dayName(day.time), 11, bold = true)
-                    T(d.shortDate(day.time), 9, color = LocalColors.current.dim)
+                    if (showDate) T(d.shortDate(day.time), 9, color = LocalColors.current.dim)
                 }
                 ConditionIcon(Condition.fromCode(day.code, isDay = true), 20.dp)
                 val (a, b) = Units.hiLoPair(day.hiC, day.loC, cf())
@@ -857,14 +939,14 @@ private fun DailyStrip(d: WeatherData) {
 
 // ================= Actions =================
 
-/** Tapping the widget refreshes the weather. */
+/** Tapping the widget refreshes the weather, showing "Updating…" meanwhile. */
 class RefreshAction : ActionCallback {
     override suspend fun onAction(
         context: Context,
         glanceId: GlanceId,
         parameters: ActionParameters,
     ) {
-        WeatherScheduler.refreshNow(context)
+        WeatherScheduler.refreshNow(context, allPlaces = false)
     }
 }
 
