@@ -148,7 +148,10 @@ private class Snapshot(
                 isNight = night,
                 needsLocation = placeId == Places.HERE && WeatherStore.loadLocation(ctx) == null,
                 note = if (preview != null) null else {
-                    Note.of(RefreshStatus.get(ctx), RefreshStatus.startedAt(ctx), data?.updatedAtMillis, System.currentTimeMillis())
+                    Note.of(
+                        RefreshStatus.get(ctx), RefreshStatus.startedAt(ctx), data?.updatedAtMillis, System.currentTimeMillis(),
+                        moved = placeId == Places.HERE && WeatherStore.locationOutdated(ctx),
+                    )
                 },
             )
         }
@@ -156,14 +159,19 @@ private class Snapshot(
 }
 
 /** Something to say about how fresh the weather is. It takes the place name's or condition's spot. */
-data class Note(val text: String, val warn: Boolean) {
+data class Note(val text: String, val warn: Boolean, /** For 1-wide widgets. */ val short: String = text) {
     companion object {
-        /** [updatedAt] is null when there is no weather yet. */
-        fun of(state: RefreshState, startedAt: Long, updatedAt: Long?, now: Long): Note? {
+        /** [updatedAt] is null when there is no weather yet. [moved]: the phone has probably left this place. */
+        fun of(state: RefreshState, startedAt: Long, updatedAt: Long?, now: Long, moved: Boolean = false): Note? {
             val hours = updatedAt?.let { (now - it) / 3_600_000L } ?: 0
             return when {
                 state == RefreshState.UPDATING -> Note("Updating…", warn = false)
+                state == RefreshState.OFFLINE && hours >= 3 -> {
+                    val age = if (hours >= 48) "${hours / 24}d" else "${hours}h"
+                    Note("Offline, $age old", warn = true, short = "Offline $age")
+                }
                 state == RefreshState.OFFLINE -> Note("No internet", warn = true)
+                moved -> Note("Moved? Open app", warn = true, short = "Open app")
                 // Another place may have failed; only say so if this one is still old.
                 state == RefreshState.FAILED && (updatedAt == null || updatedAt < startedAt) -> Note("Not updated", warn = true)
                 hours >= 48 -> Note("${hours / 24} days old", warn = true)
@@ -321,29 +329,34 @@ private fun ConditionIcon(c: Condition, size: Dp) =
     Icon(c.iconFor(LocalStyle.current.filledIcons), c.label, size, LocalColors.current.icon(c.tint))
 
 /**
- * The current temperature: the main unit big, the other unit smaller in the weather's color.
+ * The current temperature. "First" draws both units alike; "Big" draws the other one smaller, in the weather's color.
  * [stacked] puts the second unit under the first; otherwise it sits beside it.
  */
 @Composable
-private fun HeroTemps(d: WeatherData, kelvin: Boolean, big: Int, small: Int, stacked: Boolean, center: Boolean = false) {
+private fun HeroTemps(d: WeatherData, kelvin: Boolean, bigSize: Int, small: Int, stacked: Boolean, center: Boolean = false) {
     val st = LocalStyle.current
     val c = LocalColors.current
     val (first, second) = Units.pair(d.tempC, st.emphasis.cFirst)
-    val secondSize = if (st.emphasis.firstBigger) small else (big * 0.85f).toInt()
+    val equal = !st.emphasis.firstBigger
+    // On small widgets, two equal numbers only fit if they don't also grow with the phone's text size.
+    val fontScale = LocalContext.current.resources.configuration.fontScale.coerceAtLeast(1f)
+    val fit = if (LocalSize.current.width.value < 200f) 0.85f / fontScale else 0.9f
+    val big = if (equal) (bigSize * fit).toInt() else bigSize
+    val secondSize = if (equal) big else small
     val firstColor = if (st.tempColors) c.temp(d.tempC) else c.text
-    val secondColor = if (st.tempColors) c.temp(d.tempC) else c.icon(d.condition.tint)
+    val secondColor = if (equal) firstColor else if (st.tempColors) c.temp(d.tempC) else c.icon(d.condition.tint)
     val kSize = (secondSize * 0.8f).toInt().coerceAtLeast(10)
     if (stacked) {
         Column(horizontalAlignment = if (center) Alignment.CenterHorizontally else Alignment.Start) {
             T(first, big, bold = st.boldNumbers, color = firstColor)
-            T(second, secondSize, color = secondColor)
+            T(second, secondSize, bold = equal && st.boldNumbers, color = secondColor)
             if (kelvin) T(Units.k(d.tempC), kSize, color = c.dim)
         }
     } else {
         Row(verticalAlignment = Alignment.Bottom) {
             T(first, big, bold = st.boldNumbers, color = firstColor)
             Spacer(GlanceModifier.width(6.dp))
-            T(second, secondSize, color = secondColor)
+            T(second, secondSize, bold = equal && st.boldNumbers, color = secondColor)
             if (kelvin) {
                 Spacer(GlanceModifier.width(6.dp))
                 T(Units.k(d.tempC), kSize, color = c.dim)
@@ -354,7 +367,7 @@ private fun HeroTemps(d: WeatherData, kelvin: Boolean, big: Int, small: Int, sta
 
 @Composable
 private fun NoteText(n: Note, size: Int, modifier: GlanceModifier = GlanceModifier, align: TextAlign = TextAlign.Start) =
-    T(n.text, size, bold = true, color = if (n.warn) LocalColors.current.warn else LocalColors.current.dim, modifier = modifier, align = align)
+    T(if (LocalSize.current.width.value < 100f) n.short else n.text, size, bold = true, color = if (n.warn) LocalColors.current.warn else LocalColors.current.dim, modifier = modifier, align = align)
 
 /** Shows that a tap refreshes. The whole widget reacts to the tap, so this can stay small. */
 @Composable
@@ -416,20 +429,22 @@ private fun WidgetRoot(snap: Snapshot) {
     val rows = WidgetGrid.rows(hDp)
     val pad = if (cols == 1 || rows == 1) 8.dp else 12.dp
 
+    // Tall, narrow widgets glow from the top middle; the rest from the top left.
+    val narrow = cols == 1 && rows > 1
+    // One picture for everything behind the text. Android limits how much image data a widget may use.
+    val picture = ThemeRender.widgetBitmap(ctx, theme, wDp, hDp, glow = data?.let { d ->
+        { canvas, w, h ->
+            drawGlow(canvas, d.condition.tint, w, h, if (narrow) 0.5f else 0.18f, if (narrow) 0.36f / rows else 0.12f)
+        }
+    })
     val background = when {
         theme.bgMode == BgMode.WALLPAPER -> GlanceModifier.background(fromResource(R.color.dw_wall_bg))
         snap.liveDayNight -> GlanceModifier.background(dn(solid(snap.day), solid(snap.night)))
         theme.needsBaseBitmap -> GlanceModifier.background(
-            ImageProvider(ThemeRender.baseBitmap(ctx, theme, wDp, hDp)),
+            ImageProvider(picture!!),
             ContentScale.FillBounds,
         )
         else -> GlanceModifier.background(ColorProvider(solid(theme)))
-    }
-    val overlay = ThemeRender.overlayBitmap(theme, wDp, hDp)
-    // Tall, narrow widgets glow from the top middle; the rest from the top left.
-    val narrow = cols == 1 && rows > 1
-    val glow = data?.let {
-        glowBitmap(it.condition.tint, wDp, hDp, if (narrow) 0.5f else 0.18f, if (narrow) 0.36f / rows else 0.12f)
     }
 
     Box(
@@ -439,17 +454,9 @@ private fun WidgetRoot(snap: Snapshot) {
             .cornerRadius(theme.corner.dp)
             .clickable(actionRunCallback<RefreshAction>()),
     ) {
-        if (overlay != null) {
+        if (picture != null && !theme.needsBaseBitmap) {
             Image(
-                provider = ImageProvider(overlay),
-                contentDescription = null,
-                modifier = GlanceModifier.fillMaxSize(),
-                contentScale = ContentScale.FillBounds,
-            )
-        }
-        if (glow != null) {
-            Image(
-                provider = ImageProvider(glow),
+                provider = ImageProvider(picture),
                 contentDescription = null,
                 modifier = GlanceModifier.fillMaxSize(),
                 contentScale = ContentScale.FillBounds,
@@ -461,7 +468,7 @@ private fun WidgetRoot(snap: Snapshot) {
         ) {
             if (data == null) {
                 T(
-                    if (snap.needsLocation) "Allow location or pick a city" else snap.note?.text ?: "Tap to load weather",
+                    if (snap.needsLocation) "Open FahrenCel to set a place" else snap.note?.text ?: "Tap to load weather",
                     12,
                     align = TextAlign.Center,
                 )
@@ -951,11 +958,7 @@ class RefreshAction : ActionCallback {
 }
 
 /** A soft light in the weather's color behind the content, fading out from one corner. */
-private fun glowBitmap(tint: Long, wDp: Float, hDp: Float, cx: Float, cy: Float): Bitmap {
-    // One pixel per dp is plenty for a blur this soft.
-    val w = wDp.roundToInt().coerceIn(1, 800)
-    val h = hDp.roundToInt().coerceIn(1, 800)
-    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+private fun drawGlow(canvas: Canvas, tint: Long, w: Float, h: Float, cx: Float, cy: Float) {
     val rgb = (tint and 0xFFFFFF).toInt()
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         shader = RadialGradient(
@@ -963,6 +966,5 @@ private fun glowBitmap(tint: Long, wDp: Float, hDp: Float, cx: Float, cy: Float)
             intArrayOf(rgb or (0x38 shl 24), rgb), floatArrayOf(0f, 0.7f), Shader.TileMode.CLAMP,
         )
     }
-    Canvas(bmp).drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
-    return bmp
+    canvas.drawRect(0f, 0f, w, h, paint)
 }

@@ -26,9 +26,17 @@ class RefreshTest {
     fun refreshProgressShows() {
         assertEquals("Updating…", note(RefreshState.UPDATING, 5))
         assertEquals("No internet", note(RefreshState.OFFLINE, null))
+        assertEquals("Offline, 5h old", note(RefreshState.OFFLINE, 5))
+        assertEquals("Offline, 2d old", note(RefreshState.OFFLINE, 50))
         assertEquals("Not updated", note(RefreshState.FAILED, 1))
         // This place did update; a different one failed.
         assertNull(note(RefreshState.FAILED, 0, startedAt = now - 1_000))
+    }
+
+    @Test
+    fun aTripAsksToOpenTheApp() {
+        assertEquals("Moved? Open app", Note.of(RefreshState.IDLE, now, now, now, moved = true)?.text)
+        assertEquals("Updating…", Note.of(RefreshState.UPDATING, now, now, now, moved = true)?.text)
     }
 
     @Test

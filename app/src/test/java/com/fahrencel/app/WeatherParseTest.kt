@@ -43,6 +43,15 @@ class WeatherParseTest {
     private fun parse(json: String) = OpenMeteo.parse(json, null, null, null, now * 1000, nowSec = now)
 
     @Test
+    fun oldWeatherUsesTheForecastForThisHour() {
+        val json = forecast(listOf(25.0, 26.0, 27.0), List(30) { it.toDouble() }) // "current" says 20
+        fun tempWhenOld(hours: Int) =
+            OpenMeteo.parse(json, null, null, null, (now - hours * 3_600L) * 1000, nowSec = now).tempC
+        assertEquals(20.0, tempWhenOld(1), 0.0)
+        assertEquals(1.0, tempWhenOld(10), 0.0) // it's 01:00
+    }
+
+    @Test
     fun picksTodayAndCurrentHourFromAnOlderForecast() {
         val d = parse(forecast(listOf(25.0, 26.0, 41.0), List(30) { 20.0 }))
         assertEquals(base + day, d.today.time)

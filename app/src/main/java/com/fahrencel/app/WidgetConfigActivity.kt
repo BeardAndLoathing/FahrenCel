@@ -120,7 +120,7 @@ private fun WidgetEditorScreen(widgetId: Int, onDone: () -> Unit) {
 
     /** Redraws all widgets, since shared looks and layout affect every one. */
     fun redraw() {
-        scope.launch { WidgetUpdater.refreshAll(ctx) }
+        AppScope.launch { WidgetUpdater.refreshAll(ctx.applicationContext) }
     }
 
     fun saveLook(t: WidgetTheme) {
@@ -160,7 +160,10 @@ private fun WidgetEditorScreen(widgetId: Int, onDone: () -> Unit) {
         bottomBar = {
             Surface(tonalElevation = 3.dp) {
                 Button(
-                    onClick = onDone,
+                    onClick = {
+                        draft?.let { saveLook(it) } // "Done" keeps a custom look even if "Apply" wasn't tapped
+                        onDone()
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 10.dp),

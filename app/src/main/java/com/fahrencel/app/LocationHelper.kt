@@ -27,7 +27,7 @@ object LocationHelper {
         } catch (e: Exception) {
             null
         } ?: return false
-        WeatherStore.saveLocation(ctx, loc.latitude, loc.longitude)
+        WeatherStore.saveLocation(ctx, loc)
         return true
     }
 
@@ -40,7 +40,7 @@ object LocationHelper {
                 null
             }
             if (loc != null) {
-                WeatherStore.saveLocation(ctx, loc.latitude, loc.longitude)
+                WeatherStore.saveLocation(ctx, loc)
                 return loc.latitude to loc.longitude
             }
         }

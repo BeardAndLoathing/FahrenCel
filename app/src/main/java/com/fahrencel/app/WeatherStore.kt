@@ -1,10 +1,12 @@
 package com.fahrencel.app
 
 import android.content.Context
+import android.location.Location
 import android.text.format.DateFormat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import java.util.TimeZone
 import kotlin.math.abs
 
 /** Stores the raw API responses per place so widgets can draw instantly and offline. */
@@ -115,9 +117,19 @@ object WeatherStore {
         return placeLabel(p.getString("city", null), p.getString("area", null))
     }
 
-    fun saveLocation(ctx: Context, lat: Double, lon: Double) {
-        prefs(ctx).edit().putString("lat", lat.toString()).putString("lon", lon.toString()).apply()
+    fun saveLocation(ctx: Context, loc: Location) {
+        val e = prefs(ctx).edit().putString("lat", loc.latitude.toString()).putString("lon", loc.longitude.toString())
+        // An older position may be from before a trip, so it says nothing about the current time zone.
+        if (System.currentTimeMillis() - loc.time < 3_600_000L) e.putString("locationZone", TimeZone.getDefault().id)
+        e.apply()
     }
+
+    /**
+     * True if the phone changed time zone since it last told us where it is, so "My location" is
+     * probably the old city. Android only gives apps a new position while they're open.
+     */
+    fun locationOutdated(ctx: Context): Boolean =
+        prefs(ctx).getString("locationZone", null)?.let { it != TimeZone.getDefault().id } ?: false
 
     fun loadLocation(ctx: Context): Pair<Double, Double>? {
         val p = prefs(ctx)

@@ -2,6 +2,10 @@
 
 package com.fahrencel.app
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -27,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -82,6 +87,8 @@ fun WeatherTab(kelvin: Boolean, isPro: Boolean, onRefresh: () -> Unit, onLocked:
     var scrollToEnd by remember { mutableStateOf(false) }
     val pager = rememberPagerState(pageCount = { places.size })
 
+    val addCity = { if (Places.canAddMore(ctx)) showSearch = true else onLocked() }
+
     LaunchedEffect(places.size) {
         if (scrollToEnd) {
             pager.animateScrollToPage(places.size - 1)
@@ -111,7 +118,7 @@ fun WeatherTab(kelvin: Boolean, isPro: Boolean, onRefresh: () -> Unit, onLocked:
                     )
                 }
             }
-            TextButton(onClick = { if (Places.canAddMore(ctx)) showSearch = true else onLocked() }) {
+            TextButton(onClick = addCity) {
                 Icon(painterResource(R.drawable.ic_add), contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("Add city")
@@ -125,6 +132,7 @@ fun WeatherTab(kelvin: Boolean, isPro: Boolean, onRefresh: () -> Unit, onLocked:
                 kelvin = kelvin,
                 isPro = isPro,
                 onRefresh = onRefresh,
+                onAddCity = addCity,
                 onLocked = onLocked,
                 onRemove = {
                     Places.remove(ctx, place.id)
@@ -147,6 +155,10 @@ fun WeatherTab(kelvin: Boolean, isPro: Boolean, onRefresh: () -> Unit, onLocked:
     }
 }
 
+private fun openAppSettings(ctx: Context) = ctx.startActivity(
+    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null))
+)
+
 private class Loaded(val data: WeatherData?)
 
 @Composable
@@ -156,6 +168,7 @@ private fun PlacePage(
     kelvin: Boolean,
     isPro: Boolean,
     onRefresh: () -> Unit,
+    onAddCity: () -> Unit,
     onRemove: () -> Unit,
     onLocked: () -> Unit,
 ) {
@@ -190,12 +203,18 @@ private fun PlacePage(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         if (data == null) {
+            val noLocation = place.isHere && place.lat.isNaN()
+            val allowed = LocationHelper.hasPermission(ctx)
             Card(Modifier.fillMaxWidth(), shape = CardShape, colors = cardColors()) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(place.name, style = MaterialTheme.typography.headlineSmall)
                     Text(
-                        if (place.isHere && place.lat.isNaN()) {
-                            "Allow location for FahrenCel in your phone's settings, or add a city."
+                        if (noLocation && !allowed) {
+                            "Location is off. Add a city, or allow location to see the weather where you are."
+                        } else if (noLocation && refresh != RefreshState.UPDATING) {
+                            "Couldn't find your location. Try again, or add a city."
+                        } else if (noLocation) {
+                            "Finding your location…"
                         } else when (refresh) {
                             RefreshState.OFFLINE -> "No internet. The weather will load when you're back online."
                             RefreshState.FAILED -> "Couldn't get the weather. Try again."
@@ -203,7 +222,12 @@ private fun PlacePage(
                         },
                         style = MaterialTheme.typography.bodyLarge,
                     )
-                    TextButton(onClick = onRefresh) { Text("Refresh") }
+                    if (noLocation) Button(onClick = onAddCity) { Text("Add a city") }
+                    if (noLocation && !allowed) {
+                        TextButton(onClick = { openAppSettings(ctx) }) { Text("Allow location in settings") }
+                    } else {
+                        TextButton(onClick = onRefresh) { Text("Refresh") }
+                    }
                 }
             }
         } else {
@@ -318,10 +342,7 @@ private fun WeatherHero(
     val cFirst = emphasis.cFirst
     val sky = remember(data) { ThemeRender.effective(Themes.SKY.copy(opacity = 1f), data) }
     val bg = remember(sky) {
-        ThemeRender.baseBitmap(ctx, sky, 360f, 260f).asImageBitmap()
-    }
-    val decor = remember(sky) {
-        ThemeRender.overlayBitmap(sky, 360f, 260f)?.asImageBitmap()
+        ThemeRender.widgetBitmap(ctx, sky, 360f, 260f, glow = null)!!.asImageBitmap()
     }
     val onSky = sky.textColors()
     val text = onSky.text
@@ -334,7 +355,6 @@ private fun WeatherHero(
             .clip(RoundedCornerShape(28.dp))
     ) {
         Image(bg, null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
-        decor?.let { Image(it, null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize()) }
         Column(Modifier.padding(start = 20.dp, end = 8.dp, top = 14.dp, bottom = 20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(

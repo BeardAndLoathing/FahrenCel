@@ -16,7 +16,7 @@ object OpenMeteo {
         "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
             "&current=temperature_2m,apparent_temperature,weather_code,is_day," +
             "wind_speed_10m,wind_gusts_10m" +
-            "&hourly=temperature_2m,precipitation_probability,weather_code,is_day,visibility" +
+            "&hourly=temperature_2m,apparent_temperature,precipitation_probability,weather_code,is_day,visibility" +
             "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum," +
             "precipitation_probability_max,wind_gusts_10m_max,uv_index_max,sunrise,sunset" +
             "&timezone=auto&timeformat=unixtime&forecast_days=7"
@@ -133,23 +133,34 @@ object OpenMeteo {
         // Daily times are local midnights; the last one already started is today, even in an old cached forecast.
         val todayIdx = allDays.indexOfLast { it.time <= nowSec }.coerceAtLeast(0)
 
+        // After hours without internet, "current" is long past. The forecast for this hour is closer to the truth.
+        val ageSec = nowSec - updatedAtMillis / 1000
+        val hourNow = hours.firstOrNull()?.takeIf { ageSec > 2 * 3600 && nowSec - it.time in 0 until 3600 && !it.tempC.isNaN() }
+        val extrasTooOld = ageSec > 12 * 3600
+
         // Air quality (optional)
         val airQ = try {
-            parseAir(air)
+            if (extrasTooOld) null else parseAir(air)
         } catch (e: Exception) {
             null
         }
         val pm25 = airQ?.pm25 ?: Double.NaN
         val dust = airQ?.dust ?: Double.NaN
 
-        val code = cur.optInt("weather_code", 0)
-        val isDay = cur.optInt("is_day", 1) == 1
-        val wind = cur.optDouble("wind_speed_10m", 0.0)
-        val gust = cur.optDouble("wind_gusts_10m", 0.0)
+        val tempC = hourNow?.tempC ?: cur.getDouble("temperature_2m")
+        val feelsC = if (hourNow != null) {
+            h.optJSONArray("apparent_temperature")?.optDouble(firstHour, tempC) ?: tempC
+        } else {
+            cur.optDouble("apparent_temperature", tempC)
+        }
+        val code = hourNow?.code ?: cur.optInt("weather_code", 0)
+        val isDay = hourNow?.isDay ?: (cur.optInt("is_day", 1) == 1)
+        val wind = if (hourNow != null) 0.0 else cur.optDouble("wind_speed_10m", 0.0)
+        val gust = if (hourNow != null) 0.0 else cur.optDouble("wind_gusts_10m", 0.0)
 
         return WeatherData(
-            tempC = cur.getDouble("temperature_2m"),
-            feelsC = cur.optDouble("apparent_temperature", cur.getDouble("temperature_2m")),
+            tempC = tempC,
+            feelsC = feelsC,
             code = code,
             isDay = isDay,
             windKmh = wind,
@@ -167,7 +178,7 @@ object OpenMeteo {
             updatedAtMillis = updatedAtMillis,
             elevationM = root.optDouble("elevation", Double.NaN),
             air = airQ,
-            marine = try { parseMarine(marine) } catch (e: Exception) { null },
+            marine = try { if (extrasTooOld) null else parseMarine(marine) } catch (e: Exception) { null },
             river = try { parseRiver(flood) } catch (e: Exception) { null },
             use24h = use24h,
         )

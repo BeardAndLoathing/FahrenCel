@@ -76,7 +76,10 @@ object WeatherScheduler {
     }
 
     /** Quietly fetches weather for widgets whose place has none, or only old weather. */
-    fun refreshIfOld(ctx: Context) = enqueue(ctx, QUIET, allPlaces = false, QUIET_MIN_AGE)
+    fun refreshIfOld(ctx: Context) {
+        val old = PlacedWidgets.ids(ctx).any { WeatherStore.forecastAgeMin(ctx, WidgetPrefs.placeFor(ctx, it)) >= QUIET_MIN_AGE }
+        if (old) enqueue(ctx, QUIET, allPlaces = false, QUIET_MIN_AGE)
+    }
 
     private fun enqueue(ctx: Context, name: String, allPlaces: Boolean, minAgeMin: Long) {
         val req = OneTimeWorkRequestBuilder<WeatherWorker>()

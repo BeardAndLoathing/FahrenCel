@@ -31,3 +31,6 @@ output-metadata.json
 # OS files
 .DS_Store
 Thumbs.db
+
+# Private notes. Never upload.
+/private/

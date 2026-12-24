@@ -8,6 +8,9 @@ import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.state.updateAppWidgetState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 /**
  * The FahrenCel widget. The main entry is 4x2; the sized entries below exist for home
@@ -37,6 +40,9 @@ open class WeatherWidgetReceiver : GlanceAppWidgetReceiver() {
      */
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         super.onUpdate(context, appWidgetManager, appWidgetIds)
+        // Clearing the app's data also removes the hourly job. Without any job waiting, each finished
+        // refresh makes Android call this again, over and over.
+        WeatherScheduler.schedulePeriodic(context)
         WeatherScheduler.refreshIfOld(context)
     }
 
@@ -123,6 +129,9 @@ object WidgetGrid {
  * Redraws widgets. Bumping a small version number in each widget's state makes sure
  * the widget re-reads weather, units and looks even if it is already running.
  */
+/** For short work that must finish even if the screen that started it closes. */
+val AppScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
 object WidgetUpdater {
     val VERSION = longPreferencesKey("dw_version")
 

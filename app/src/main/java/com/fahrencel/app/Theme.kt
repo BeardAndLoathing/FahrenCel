@@ -611,20 +611,22 @@ object ThemeRender {
         return Triple(max(1, (wd * ppd).roundToInt()), max(1, (hd * ppd).roundToInt()), ppd)
     }
 
-    /** The background (gradient, sky, temperature or photo) as an image. */
-    fun baseBitmap(ctx: Context, t: WidgetTheme, widthDp: Float, heightDp: Float): Bitmap {
-        val (w, h, _) = pixels(widthDp, heightDp)
+    /**
+     * Everything behind a widget's text in one picture: the background (if it isn't a plain color),
+     * shapes and border, then [glow]. Null if there is nothing to draw.
+     */
+    fun widgetBitmap(
+        ctx: Context, t: WidgetTheme, widthDp: Float, heightDp: Float, glow: ((Canvas, Float, Float) -> Unit)?,
+    ): Bitmap? {
+        val detailed = t.needsBaseBitmap || t.hasOverlay
+        if (!detailed && glow == null) return null
+        // One pixel per dp is plenty for a soft glow alone.
+        val (w, h, ppd) = pixels(widthDp, heightDp, if (detailed) 2f else 1f)
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        drawBase(ctx, Canvas(bmp), t, w.toFloat(), h.toFloat())
-        return bmp
-    }
-
-    /** Shapes and border, on a see-through image laid over the background. Null if none. */
-    fun overlayBitmap(t: WidgetTheme, widthDp: Float, heightDp: Float): Bitmap? {
-        if (!t.hasOverlay) return null
-        val (w, h, ppd) = pixels(widthDp, heightDp)
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        drawOverlay(Canvas(bmp), t, w.toFloat(), h.toFloat(), ppd)
+        val canvas = Canvas(bmp)
+        if (t.needsBaseBitmap) drawBase(ctx, canvas, t, w.toFloat(), h.toFloat())
+        if (t.hasOverlay) drawOverlay(canvas, t, w.toFloat(), h.toFloat(), ppd)
+        glow?.invoke(canvas, w.toFloat(), h.toFloat())
         return bmp
     }
 

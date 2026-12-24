@@ -37,8 +37,8 @@ object WeatherRepository {
             // No location yet: nothing to fetch, and that's not a failure.
             LocationHelper.resolve(ctx)?.let { (lat, lon) ->
                 val moved = WeatherStore.movedSinceFetch(ctx, lat, lon)
-                fetchIfOld(ctx, Places.HERE, lat, lon, if (moved) 0 else minAgeMin)
-                WeatherStore.saveFetchedAt(ctx, lat, lon)
+                // Only when fetched, so several short moves still add up to a move.
+                if (fetchIfOld(ctx, Places.HERE, lat, lon, if (moved) 0 else minAgeMin)) WeatherStore.saveFetchedAt(ctx, lat, lon)
                 // Last, so a failed fetch never puts the new place's name on the old place's weather.
                 LocationHelper.lookUpPlace(ctx, lat, lon)
             }
@@ -51,12 +51,15 @@ object WeatherRepository {
 
     class Outcome(val ok: Int, val failed: Int)
 
-    private fun fetchIfOld(ctx: Context, placeId: String, lat: Double, lon: Double, minAgeMin: Long) {
-        if (WeatherStore.forecastAgeMin(ctx, placeId) < minAgeMin) return
-        val forecast = OpenMeteo.fetchForecast(lat, lon)
-        // Make sure the response is usable before replacing the cached one.
-        OpenMeteo.parse(forecast, null, null, null, System.currentTimeMillis())
-        WeatherStore.save(ctx, placeId, forecast)
+    /** Returns whether a new forecast was fetched. The extras have their own ages, e.g. when Pro was just turned on. */
+    private fun fetchIfOld(ctx: Context, placeId: String, lat: Double, lon: Double, minAgeMin: Long): Boolean {
+        val old = WeatherStore.forecastAgeMin(ctx, placeId) >= minAgeMin
+        if (old) {
+            val forecast = OpenMeteo.fetchForecast(lat, lon)
+            // Make sure the response is usable before replacing the cached one.
+            OpenMeteo.parse(forecast, null, null, null, System.currentTimeMillis())
+            WeatherStore.save(ctx, placeId, forecast)
+        }
 
         fun due(kind: String) = extraDue(
             kind, WeatherStore.extraAgeMin(ctx, placeId, kind), WeatherStore.extraIsEmpty(ctx, placeId, kind),
@@ -67,6 +70,7 @@ object WeatherRepository {
             if (due("marine")) WeatherStore.saveExtra(ctx, placeId, "marine", OpenMeteo.fetchMarine(lat, lon))
             if (due("flood")) WeatherStore.saveExtra(ctx, placeId, "flood", OpenMeteo.fetchFlood(lat, lon))
         }
+        return old
     }
 
     /**

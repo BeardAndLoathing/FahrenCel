@@ -110,7 +110,11 @@ fun DualWeatherApp(onRefresh: () -> Unit) {
                     onPro = {
                         isPro = it
                         Pro.setDevUnlock(ctx, it)
-                        scope.launch { WidgetUpdater.refreshAll(ctx) }
+                        scope.launch {
+                            WidgetUpdater.refreshAll(ctx)
+                            // Fetches the sea and river data that comes with Pro.
+                            if (it) WeatherScheduler.refreshNow(ctx, allPlaces = true, minAgeMin = 10)
+                        }
                     },
                     onRefresh = onRefresh,
                 )
