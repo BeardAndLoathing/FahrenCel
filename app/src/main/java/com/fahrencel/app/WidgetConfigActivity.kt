@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -28,7 +30,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
@@ -38,11 +39,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -86,7 +87,6 @@ private enum class EditorSection(val label: String) { PLACE("Place"), LOOK("Look
 @Composable
 private fun WidgetEditorScreen(widgetId: Int, onDone: () -> Unit) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
     val isPro = remember { Pro.isPro(ctx) }
     var section by rememberSaveable { mutableStateOf(EditorSection.PLACE) }
     var showSearch by remember { mutableStateOf(false) }
@@ -100,25 +100,37 @@ private fun WidgetEditorScreen(widgetId: Int, onDone: () -> Unit) {
     val places = remember(placesTick) { Places.all(ctx) }
     var placeId by remember { mutableStateOf(WidgetPrefs.placeFor(ctx, widgetId)) }
 
-    // ---- Look: either this widget's own look (Pro) or the look shared by all widgets
-    // Pro: changes made here go to this widget only, unless the user turns sharing back on.
-    var own by remember { mutableStateOf(isPro) }
-    var ownLook by remember { mutableStateOf(ThemeStore.forWidget(ctx, widgetId) ?: ThemeStore.global(ctx)) }
+    // ---- Design (look, layout, font): this widget's own (Pro), or the one shared by the other widgets
+    val dark = isSystemInDarkTheme()
     var follow by remember { mutableStateOf(ThemeStore.followSystem(ctx)) }
+    var own by remember {
+        val hasOwn = ThemeStore.forWidget(ctx, widgetId) != null || WidgetPrefs.styleFor(ctx, widgetId) != null
+        // New widgets start on their own, unless the shared look switches with the phone's light/dark mode.
+        mutableStateOf(isPro && (hasOwn || !(follow || WidgetPrefs.usesShared(ctx, widgetId))))
+    }
+    var ownLook by remember {
+        mutableStateOf(ThemeStore.looks(ctx, widgetId).let { if (dark) it.night else it.day })
+    }
+    var ownStyle by remember { mutableStateOf(WidgetPrefs.styleFor(ctx, widgetId) ?: StyleStore.get(ctx)) }
+    var sharedStyle by remember { mutableStateOf(StyleStore.get(ctx)) }
     var editingDark by remember { mutableStateOf(false) }
     var lightLook by remember { mutableStateOf(ThemeStore.global(ctx)) }
     var darkLook by remember { mutableStateOf(ThemeStore.dark(ctx)) }
     var draft by remember { mutableStateOf<WidgetTheme?>(null) }
 
-    // ---- Layout
-    var style by remember { mutableStateOf(StyleStore.get(ctx)) }
-    var ownEmphasis by remember { mutableStateOf(if (isPro) WidgetPrefs.emphasisFor(ctx, widgetId) else null) }
+    /** Saves the whole design, so later changes to the shared one can't reach this widget. */
+    fun saveOwn() {
+        ThemeStore.setForWidget(ctx, widgetId, ownLook)
+        WidgetPrefs.setStyle(ctx, widgetId, ownStyle)
+    }
+    LaunchedEffect(Unit) { if (own) saveOwn() }
 
     val sharedSlot = if (follow && editingDark) darkLook else lightLook
     val currentLook = if (own) ownLook else sharedSlot
     val previewLook = draft ?: currentLook
+    val style = if (own) ownStyle else sharedStyle
 
-    /** Redraws all widgets, since shared looks and layout affect every one. */
+    /** Redraws all widgets, since a shared design can affect several. */
     fun redraw() {
         AppScope.launch { WidgetUpdater.refreshAll(ctx.applicationContext) }
     }
@@ -127,7 +139,7 @@ private fun WidgetEditorScreen(widgetId: Int, onDone: () -> Unit) {
         when {
             own -> {
                 ownLook = t
-                ThemeStore.setForWidget(ctx, widgetId, t)
+                saveOwn()
             }
             follow && editingDark -> {
                 darkLook = t
@@ -137,6 +149,17 @@ private fun WidgetEditorScreen(widgetId: Int, onDone: () -> Unit) {
                 lightLook = t
                 ThemeStore.setGlobal(ctx, t)
             }
+        }
+        redraw()
+    }
+
+    fun saveStyle(s: WidgetStyle) {
+        if (own) {
+            ownStyle = s
+            saveOwn()
+        } else {
+            sharedStyle = s
+            StyleStore.set(ctx, s)
         }
         redraw()
     }
@@ -155,6 +178,29 @@ private fun WidgetEditorScreen(widgetId: Int, onDone: () -> Unit) {
     }
     val choosePhoto: () -> Unit = { if (isPro) pickPhoto() else showPro = true }
 
+    /** Shown above both Look and Layout, since it decides which widgets their changes reach. */
+    val ownSwitch = @Composable {
+        if (isPro) {
+            SwitchRow(
+                "Design only this widget",
+                if (own) "Look, layout and font changes stay on this widget" else "Changes apply to every widget with this off",
+                own,
+            ) { on ->
+                own = on
+                draft = null
+                if (on) saveOwn() else WidgetPrefs.useShared(ctx, widgetId)
+                redraw()
+            }
+        } else {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp)) {
+                    Text("Changes here apply to all your widgets.", style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = { showPro = true }) { Text("Pro lets each widget have its own") }
+                }
+            }
+        }
+    }
+
     Scaffold(
         topBar = { TopAppBar(title = { Text("Edit widget") }) },
         bottomBar = {
@@ -165,6 +211,7 @@ private fun WidgetEditorScreen(widgetId: Int, onDone: () -> Unit) {
                         onDone()
                     },
                     modifier = Modifier
+                        .navigationBarsPadding() // stay above the phone's own buttons
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                 ) { Text("Done") }
@@ -191,8 +238,8 @@ private fun WidgetEditorScreen(widgetId: Int, onDone: () -> Unit) {
                             rows = cells.second,
                             theme = previewLook,
                             placeId = placeId,
-                            refreshKey = style to version,
-                            emphasis = ownEmphasis,
+                            refreshKey = version,
+                            style = style,
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -245,30 +292,7 @@ private fun WidgetEditorScreen(widgetId: Int, onDone: () -> Unit) {
                     }
 
                     EditorSection.LOOK -> {
-                        if (isPro) {
-                            SwitchRow(
-                                "Give this widget its own look",
-                                "Off: it shares one look with your other widgets",
-                                own,
-                            ) { on ->
-                                own = on
-                                draft = null
-                                ThemeStore.setForWidget(ctx, widgetId, if (on) ownLook else null)
-                                redraw()
-                            }
-                        } else {
-                            Card(Modifier.fillMaxWidth()) {
-                                Column(Modifier.padding(12.dp)) {
-                                    Text(
-                                        "This look applies to all your widgets.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                    TextButton(onClick = { showPro = true }) {
-                                        Text("Pro lets each widget have its own")
-                                    }
-                                }
-                            }
-                        }
+                        ownSwitch()
 
                         if (!own) {
                             SwitchRow(
@@ -327,52 +351,8 @@ private fun WidgetEditorScreen(widgetId: Int, onDone: () -> Unit) {
                     }
 
                     EditorSection.LAYOUT -> {
-                        Text(
-                            "Layout and text settings apply to all your widgets.",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        StyleEditor(
-                            s = style,
-                            isPro = isPro,
-                            onChange = {
-                                style = it
-                                StyleStore.set(ctx, it)
-                                redraw()
-                            },
-                            onLocked = { showPro = true },
-                        )
-
-                        HorizontalDivider()
-                        SectionTitle("This widget's unit order")
-                        if (!isPro) {
-                            Text(
-                                "Uses the order above. Setting it for each widget is part of Pro.",
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                        } else {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(
-                                    selected = ownEmphasis == null,
-                                    onClick = {
-                                        ownEmphasis = null
-                                        WidgetPrefs.setEmphasis(ctx, widgetId, null)
-                                        redraw()
-                                    },
-                                    label = { Text("Same as above") },
-                                )
-                                Emphasis.values().forEach { e ->
-                                    FilterChip(
-                                        selected = ownEmphasis == e,
-                                        onClick = {
-                                            ownEmphasis = e
-                                            WidgetPrefs.setEmphasis(ctx, widgetId, e)
-                                            redraw()
-                                        },
-                                        label = { Text(e.label) },
-                                    )
-                                }
-                            }
-                        }
+                        ownSwitch()
+                        StyleEditor(s = style, isPro = isPro, onChange = ::saveStyle, onLocked = { showPro = true })
                     }
                 }
                 Spacer(Modifier.height(16.dp))

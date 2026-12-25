@@ -31,7 +31,7 @@ enum class FontChoice(val label: String, val family: String, val premium: Boolea
     HANDWRITTEN("Handwritten", "cursive", true),
 }
 
-/** What the widget shows and how its text looks. Applies to all widgets. */
+/** What the widget shows and how its text looks. One is shared; widgets can have their own (Pro). */
 data class WidgetStyle(
     val layout: LayoutPreset = LayoutPreset.DETAILED,
     val showPlace: Boolean = true,
@@ -114,10 +114,18 @@ data class WidgetStyle(
 object StyleStore {
     private const val PREFS = "style"
 
+    /** The shared style, for widgets without their own; see [WidgetPrefs.styleFor]. */
     fun get(ctx: Context): WidgetStyle =
         WidgetStyle.fromJson(ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("style", null))
 
     fun set(ctx: Context, s: WidgetStyle) {
+        // Older versions saved a widget's own look but not its font and layout. Save those first,
+        // so this change doesn't reach widgets that are edited on their own.
+        val old = get(ctx)
+        PlacedWidgets.ids(ctx).forEach { id ->
+            val own = WidgetPrefs.styleFor(ctx, id)
+            if (own != null || ThemeStore.forWidget(ctx, id) != null) WidgetPrefs.setStyle(ctx, id, own ?: old)
+        }
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("style", s.toJson()).apply()
     }
 }

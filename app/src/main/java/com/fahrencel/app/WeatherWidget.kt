@@ -2,7 +2,6 @@ package com.fahrencel.app
 
 import android.annotation.SuppressLint
 import android.appwidget.AppWidgetManager
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RadialGradient
@@ -58,7 +57,6 @@ import androidx.glance.text.TextAlign
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import kotlin.math.max
-import kotlin.math.roundToInt
 
 class WeatherWidget : GlanceAppWidget() {
 
@@ -127,14 +125,13 @@ private class Snapshot(
             val looks = preview?.let { Looks(it.theme, it.theme) } ?: ThemeStore.looks(ctx, appWidgetId)
             val data = WeatherStore.load(ctx, placeId)
             val pro = Pro.isPro(ctx)
-            val baseStyle = StyleStore.get(ctx).gated(pro)
-            // A widget's own unit order (Pro) wins over the app setting.
-            val ownEmphasis = when {
-                preview != null -> preview.emphasis
-                pro && appWidgetId > 0 -> WidgetPrefs.emphasisFor(ctx, appWidgetId)
+            // A widget's own style (Pro) wins over the shared one.
+            val ownStyle = when {
+                preview != null -> preview.style
+                pro && appWidgetId > 0 -> WidgetPrefs.styleFor(ctx, appWidgetId)
                 else -> null
             }
-            val style = ownEmphasis?.let { baseStyle.copy(emphasis = it) } ?: baseStyle
+            val style = (ownStyle ?: StyleStore.get(ctx)).gated(pro)
             val nowSec = System.currentTimeMillis() / 1000
             val night = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
                 Configuration.UI_MODE_NIGHT_YES

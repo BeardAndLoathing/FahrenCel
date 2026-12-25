@@ -72,7 +72,8 @@ fun SettingsTab(
             scope.launch { WidgetUpdater.refreshAll(ctx) }
         }
         Text(
-            "\"First\" puts that unit on top or on the left everywhere. \"Big\" also makes it larger.",
+            "\"First\" puts that unit on top or on the left everywhere. \"Big\" also makes it larger. " +
+                "Widgets with their own design keep their own order.",
             style = MaterialTheme.typography.bodySmall,
         )
         // Kelvin: a playful opt-in, with the checkbox right next to the question.

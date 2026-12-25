@@ -238,17 +238,18 @@ fun LiveWidgetPreview(
     placeId: String,
     refreshKey: Any? = null,
     modifier: Modifier = Modifier,
-    emphasis: Emphasis? = null,
+    /** Null draws the shared style. */
+    style: WidgetStyle? = null,
 ) {
     val ctx = LocalContext.current
     val w = (WidgetGrid.CELL_W * cols).dp
     val h = (WidgetGrid.CELL_H * rows).dp
     var views by remember { mutableStateOf<RemoteViews?>(null) }
 
-    LaunchedEffect(theme, placeId, cols, rows, refreshKey, emphasis) {
+    LaunchedEffect(theme, placeId, cols, rows, refreshKey, style) {
         delay(60) // let quick slider drags settle
         views = PreviewOverride.lock.withLock {
-            PreviewOverride.set(theme, placeId, emphasis)
+            PreviewOverride.set(theme, placeId, style)
             try {
                 // Passing an empty state keeps previews from writing files to storage.
                 WeatherWidget().compose(ctx, size = DpSize(w, h), state = emptyPreferences())
@@ -552,7 +553,7 @@ fun ThemeEditor(t: WidgetTheme, onChange: (WidgetTheme) -> Unit, onPickPhoto: ()
     }
 }
 
-/** Layout and text options. These apply to all widgets and are mostly free. */
+/** Layout and text options, mostly free. */
 @Composable
 fun StyleEditor(s: WidgetStyle, isPro: Boolean, onChange: (WidgetStyle) -> Unit, onLocked: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

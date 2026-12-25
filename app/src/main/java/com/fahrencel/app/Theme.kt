@@ -498,7 +498,7 @@ object ThemeStore {
 
 /** Lets the app's live preview show a look and place that aren't saved yet. */
 object PreviewOverride {
-    data class Preview(val theme: WidgetTheme, val placeId: String, val emphasis: Emphasis?)
+    data class Preview(val theme: WidgetTheme, val placeId: String, val style: WidgetStyle?)
 
     @Volatile
     private var value: Preview? = null
@@ -506,8 +506,8 @@ object PreviewOverride {
     /** Previews take turns, so two on screen at once never mix up their settings. */
     val lock = kotlinx.coroutines.sync.Mutex()
 
-    fun set(theme: WidgetTheme, placeId: String, emphasis: Emphasis? = null) {
-        value = Preview(theme, placeId, emphasis)
+    fun set(theme: WidgetTheme, placeId: String, style: WidgetStyle? = null) {
+        value = Preview(theme, placeId, style)
     }
 
     fun current(): Preview? = value
