@@ -1,6 +1,7 @@
 package com.fahrencel.app
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -11,100 +12,81 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
 import java.util.concurrent.TimeUnit
 
-/** Refreshes weather for "My location" and every saved city, then redraws widgets. */
+/** Refreshes weather in the background, then redraws the widgets. */
 class WeatherWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         val ctx = applicationContext
-        var anyOk = false
-        // Taps and app opens ask for fresh data; scheduled runs follow the normal timing.
-        val force = inputData.getBoolean(KEY_FORCE, false)
-
-        try {
-            // No location yet: nothing to fetch for "My location", and that's not a failure.
-            LocationHelper.resolve(ctx)?.let { (lat, lon) ->
-                withContext(Dispatchers.IO) {
-                    LocationHelper.lookUpPlace(ctx, lat, lon)
-                    fetchAndSave(ctx, Places.HERE, lat, lon, force)
-                }
-            }
-            anyOk = true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // try the cities anyway
+        val began = SystemClock.elapsedRealtime()
+        if (inputData.getBoolean(KEY_HOURLY, false) && !isOnline(ctx)) {
+            // Redraw anyway so old weather gets marked as old, and catch up once there's a connection.
+            WidgetUpdater.refreshAll(ctx)
+            WeatherScheduler.refreshIfOld(ctx)
+            return Result.success()
         }
-
-        for (p in Places.saved(ctx)) {
-            try {
-                withContext(Dispatchers.IO) { fetchAndSave(ctx, p.id, p.lat, p.lon, force) }
-                anyOk = true
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // skip this city this time
-            }
+        val result = WeatherRepository.refresh(
+            ctx,
+            allPlaces = inputData.getBoolean(KEY_ALL, false),
+            minAgeMin = inputData.getLong(KEY_MIN_AGE, WeatherScheduler.QUIET_MIN_AGE),
+        )
+        if (RefreshStatus.get(ctx) == RefreshState.UPDATING) {
+            // Often done in a blink; keep "Updating…" up long enough to be seen. Counted
+            // from here, not from the tap, because the first redraw can take a second itself.
+            delay(1_500 - (SystemClock.elapsedRealtime() - began))
         }
-
+        RefreshStatus.finish(ctx, ok = result.failed == 0)
         WidgetUpdater.refreshAll(ctx)
-        return if (anyOk) Result.success() else Result.retry()
-    }
-
-    /**
-     * The forecast is fetched every time. The extras change more slowly, so they're fetched
-     * less often, which keeps the number of calls to the weather service down:
-     * air quality hourly, sea every 3 hours, river flow every 12 hours. Places with no sea
-     * or river nearby are only re-checked once a week.
-     */
-    private fun fetchAndSave(ctx: Context, placeId: String, lat: Double, lon: Double, force: Boolean) {
-        val forecast = WeatherRepository.fetchForecast(lat, lon)
-        // Make sure the response is usable before replacing the cached one.
-        WeatherRepository.parse(forecast, null, null, null, System.currentTimeMillis())
-        WeatherStore.save(ctx, placeId, forecast)
-
-        fun due(kind: String, everyMin: Long): Boolean {
-            val age = WeatherStore.extraAgeMin(ctx, placeId, kind)
-            val wait = if (WeatherStore.extraIsEmpty(ctx, placeId, kind)) 7 * 24 * 60L else everyMin
-            return age >= wait || (force && kind == "air" && age >= 10)
-        }
-        if (due("air", 55)) WeatherStore.saveExtra(ctx, placeId, "air", WeatherRepository.fetchAir(lat, lon))
-        // Sea and river conditions are Pro features, so free users don't use those calls at all.
-        if (Pro.isPro(ctx)) {
-            if (due("marine", 180)) WeatherStore.saveExtra(ctx, placeId, "marine", WeatherRepository.fetchMarine(lat, lon))
-            if (due("flood", 720)) WeatherStore.saveExtra(ctx, placeId, "flood", WeatherRepository.fetchFlood(lat, lon))
+        return when {
+            result.failed == 0 || result.ok > 0 -> Result.success()
+            runAttemptCount < 3 -> Result.retry()
+            else -> Result.failure() // the next hourly run tries again
         }
     }
 }
 
-private const val KEY_FORCE = "force"
+private const val KEY_HOURLY = "hourly"
+private const val KEY_ALL = "all"
+private const val KEY_MIN_AGE = "min_age"
 
 object WeatherScheduler {
     private const val PERIODIC = "weather_periodic"
     private const val NOW = "weather_now"
+    private const val QUIET = "weather_quiet"
 
-    private val needsNetwork = Constraints.Builder()
-        .setRequiredNetworkType(NetworkType.CONNECTED)
-        .build()
+    /** Background runs skip places fetched in the last half hour, e.g. by a tap. */
+    const val QUIET_MIN_AGE = 30L
 
+    /** Hourly refresh of the places on widgets. Not needed, and stopped, when there are no widgets. */
     fun schedulePeriodic(ctx: Context) {
-        val req = PeriodicWorkRequestBuilder<WeatherWorker>(30, TimeUnit.MINUTES)
-            .setConstraints(needsNetwork)
+        if (PlacedWidgets.ids(ctx).isEmpty()) return cancel(ctx)
+        // No network condition: an offline run still has to mark old weather as old.
+        val req = PeriodicWorkRequestBuilder<WeatherWorker>(1, TimeUnit.HOURS)
+            .setInputData(workDataOf(KEY_HOURLY to true))
             .build()
-        WorkManager.getInstance(ctx)
-            .enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP, req)
+        WorkManager.getInstance(ctx).enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, req)
     }
 
-    fun refreshNow(ctx: Context) {
+    /** The user asked for fresh weather: shows "Updating…" until it's done. */
+    suspend fun refreshNow(ctx: Context, allPlaces: Boolean, minAgeMin: Long = 1) {
+        RefreshStatus.start(ctx)
+        if (!allPlaces) WidgetUpdater.refreshAll(ctx)
+        enqueue(ctx, NOW, allPlaces, minAgeMin)
+    }
+
+    /** Quietly fetches weather for widgets whose place has none, or only old weather. */
+    fun refreshIfOld(ctx: Context) {
+        val old = PlacedWidgets.ids(ctx).any { WeatherStore.forecastAgeMin(ctx, WidgetPrefs.placeFor(ctx, it)) >= QUIET_MIN_AGE }
+        if (old) enqueue(ctx, QUIET, allPlaces = false, QUIET_MIN_AGE)
+    }
+
+    private fun enqueue(ctx: Context, name: String, allPlaces: Boolean, minAgeMin: Long) {
         val req = OneTimeWorkRequestBuilder<WeatherWorker>()
-            .setConstraints(needsNetwork)
-            .setInputData(workDataOf(KEY_FORCE to true))
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setInputData(workDataOf(KEY_ALL to allPlaces, KEY_MIN_AGE to minAgeMin))
             .build()
-        WorkManager.getInstance(ctx)
-            .enqueueUniqueWork(NOW, ExistingWorkPolicy.REPLACE, req)
+        WorkManager.getInstance(ctx).enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, req)
     }
 
     fun cancel(ctx: Context) {

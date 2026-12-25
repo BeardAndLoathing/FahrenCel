@@ -1,5 +1,5 @@
 # Builds the FahrenCel APK on GitHub.
-# - Every push to main: builds the APK and keeps it as a downloadable artifact on the run.
+# - Every push to main and every pull request: runs the tests and lint, builds the APK and keeps it as a downloadable artifact on the run.
 # - Publishing a release on GitHub (Releases > Draft a new release, tag like v0.2):
 #   builds and attaches the APK to that release, so testers get a simple download link.
 name: Build APK
@@ -7,6 +7,7 @@ name: Build APK
 on:
   push:
     branches: [main]
+  pull_request:
   release:
     types: [published]
   workflow_dispatch:
@@ -47,14 +48,14 @@ jobs:
             echo "FAHRENCEL_KEYSTORE_FILE=$RUNNER_TEMP/fahrencel-test.keystore" >> "$GITHUB_ENV"
           fi
 
-      - name: Build APK
+      - name: Test, check and build the APK
         env:
           FAHRENCEL_KEYSTORE_PASSWORD: ${{ secrets.FAHRENCEL_KEYSTORE_PASSWORD }}
           FAHRENCEL_KEY_ALIAS: fahrencel
           FAHRENCEL_KEY_PASSWORD: ${{ secrets.FAHRENCEL_KEYSTORE_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon \
+          ./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon \
             -PversionCode=${GITHUB_RUN_NUMBER} \
             -PversionName=${{ steps.ver.outputs.name }}
           cp app/build/outputs/apk/debug/app-debug.apk FahrenCel-${{ steps.ver.outputs.name }}.apk

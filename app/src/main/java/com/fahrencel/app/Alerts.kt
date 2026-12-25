@@ -80,13 +80,13 @@ object Alerts {
         // 7. Strong wind
         if (d.today.gustKmh >= 60) {
             return Alert(
-                "Strong winds today, gusts ${Units.wind(d.today.gustKmh)}",
+                "Strong winds today, gusts ${Units.wind(d.today.gustKmh, d.windInKmh)}",
                 AlertLevel.WARN, R.drawable.ic_air,
             )
         }
         if (tomorrow != null && tomorrow.gustKmh >= 60) {
             return Alert(
-                "Strong winds tomorrow, gusts ${Units.wind(tomorrow.gustKmh)}",
+                "Strong winds tomorrow, gusts ${Units.wind(tomorrow.gustKmh, d.windInKmh)}",
                 AlertLevel.INFO, R.drawable.ic_air,
             )
         }

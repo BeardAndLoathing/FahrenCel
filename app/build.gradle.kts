@@ -20,7 +20,7 @@ android {
         versionName = (project.findProperty("versionName") as String?) ?: "0.1"
     }
 
-    // Test builds are signed with a shared test key so an APK built on any computer (or by
+    // Builds are signed with a shared test key so an APK built on any computer (or by
     // GitHub) installs over the previous one. The key and its passwords are NOT in the repo:
     // they come from keystore.properties (gitignored, see keystore.properties.example) or from
     // environment variables (GitHub Actions secrets). Without them, the normal debug key is used.
@@ -49,8 +49,10 @@ android {
         debug {
             if (hasTestKey) signingConfig = signingConfigs.getByName("tester")
         }
+        // For later; testers get the debug build. Signed with the test key until there is a Play Store key.
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName(if (hasTestKey) "tester" else "debug")
         }
     }
 
@@ -82,6 +84,11 @@ dependencies {
     implementation("androidx.glance:glance-appwidget:1.1.1")
     implementation("androidx.work:work-runtime-ktx:2.9.1")
     implementation("com.google.android.gms:play-services-location:21.3.0")
+    constraints {
+        implementation("androidx.fragment:fragment:1.8.5") {
+            because("play-services brings in an old version that breaks permission requests")
+        }
+    }
 
     testImplementation("junit:junit:4.13.2")
     // Android's org.json only works on a phone; unit tests run on the computer.

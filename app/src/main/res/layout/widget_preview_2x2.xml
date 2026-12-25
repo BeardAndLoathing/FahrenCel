@@ -41,6 +41,6 @@
         android:layout_height="wrap_content"
         android:text="H 75°F · 24°C"
         android:textColor="#C8FFFFFF"
-        android:textSize="10sp"
+        android:textSize="11sp"
         android:maxLines="1" />
 </LinearLayout>

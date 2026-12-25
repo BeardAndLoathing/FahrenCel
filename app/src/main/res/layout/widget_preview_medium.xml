@@ -83,7 +83,7 @@
             android:gravity="center"
             android:text="Tue&#10;75/61°F&#10;24/16°C"
             android:textColor="#FFFFFF"
-            android:textSize="10sp" />
+            android:textSize="11sp" />
         <TextView
             android:layout_width="0dp"
             android:layout_height="wrap_content"
@@ -91,7 +91,7 @@
             android:gravity="center"
             android:text="Wed&#10;77/63°F&#10;25/17°C"
             android:textColor="#FFFFFF"
-            android:textSize="10sp" />
+            android:textSize="11sp" />
         <TextView
             android:layout_width="0dp"
             android:layout_height="wrap_content"
@@ -99,7 +99,7 @@
             android:gravity="center"
             android:text="Thu&#10;73/60°F&#10;23/16°C"
             android:textColor="#FFFFFF"
-            android:textSize="10sp" />
+            android:textSize="11sp" />
         <TextView
             android:layout_width="0dp"
             android:layout_height="wrap_content"
@@ -107,6 +107,6 @@
             android:gravity="center"
             android:text="Fri&#10;70/58°F&#10;21/14°C"
             android:textColor="#FFFFFF"
-            android:textSize="10sp" />
+            android:textSize="11sp" />
     </LinearLayout>
 </LinearLayout>

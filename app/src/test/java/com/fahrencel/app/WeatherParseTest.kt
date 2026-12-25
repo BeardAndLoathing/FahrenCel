@@ -5,6 +5,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -39,7 +40,16 @@ class WeatherParseTest {
             .toString()
     }
 
-    private fun parse(json: String) = WeatherRepository.parse(json, null, null, null, now * 1000, nowSec = now)
+    private fun parse(json: String) = OpenMeteo.parse(json, null, null, null, now * 1000, nowSec = now)
+
+    @Test
+    fun oldWeatherUsesTheForecastForThisHour() {
+        val json = forecast(listOf(25.0, 26.0, 27.0), List(30) { it.toDouble() }) // "current" says 20
+        fun tempWhenOld(hours: Int) =
+            OpenMeteo.parse(json, null, null, null, (now - hours * 3_600L) * 1000, nowSec = now).tempC
+        assertEquals(20.0, tempWhenOld(1), 0.0)
+        assertEquals(1.0, tempWhenOld(10), 0.0) // it's 01:00
+    }
 
     @Test
     fun picksTodayAndCurrentHourFromAnOlderForecast() {
@@ -69,5 +79,20 @@ class WeatherParseTest {
     fun recentUpdateShowsTimeOnly() {
         val d = parse(forecast(listOf(25.0, 26.0, 27.0), List(30) { 20.0 }))
         assertEquals("01:00", d.updatedClock(nowMillis = now * 1000 + 60_000))
+    }
+
+    @Test
+    fun twelveHourClock() {
+        val d = parse(forecast(listOf(25.0, 26.0, 27.0), List(30) { 20.0 })).copy(use24h = false)
+        assertEquals("1 AM", d.clock(now))
+        assertEquals("2:05 PM", d.clock(base + 14 * 3_600 + 300))
+        assertEquals("12 PM", d.clock(base + 12 * 3_600))
+    }
+
+    @Test
+    fun inlandSeaReplyCountsAsNoSea() {
+        val inland = """{"current":{"wave_height":null,"wave_period":null,"sea_surface_temperature":null},"daily":{"wave_height_max":[null]}}"""
+        assertNull(OpenMeteo.parseMarine(inland))
+        assertNotNull(OpenMeteo.parseMarine(inland.replaceFirst("null", "1.2")))
     }
 }

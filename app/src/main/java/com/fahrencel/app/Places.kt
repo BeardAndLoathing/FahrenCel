@@ -6,9 +6,12 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.os.Build
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -92,6 +95,7 @@ object Places {
         val arr = JSONArray()
         list.forEach { arr.put(it.toJson()) }
         prefs(ctx).edit().putString("list", arr.toString()).apply()
+        WeatherStore.changed()
     }
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -138,7 +142,7 @@ object PlaceSearch {
     private fun fetch(name: String): List<Hit> {
         val q = URLEncoder.encode(name.trim(), "UTF-8")
         if (q.isEmpty()) return emptyList()
-        val body = WeatherRepository.httpGet(
+        val body = OpenMeteo.httpGet(
             "https://geocoding-api.open-meteo.com/v1/search?name=$q&count=20&language=en&format=json"
         )
         val arr = JSONObject(body).optJSONArray("results") ?: return emptyList()
@@ -201,6 +205,14 @@ object PlaceSearch {
 object WidgetPrefs {
     private const val PREFS = "widgets"
 
+    /** Everything saved per widget here, each followed by the widget's ID. All are text. */
+    private val KEYS = listOf("place_", "style_", "emph_", "shared_")
+
+    private val _pendingEdit = MutableStateFlow(0)
+
+    /** Changes when a widget was just added from the app; see [takePendingEdit]. */
+    val pendingEdit: StateFlow<Int> = _pendingEdit
+
     fun placeFor(ctx: Context, appWidgetId: Int): String {
         val id = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString("place_$appWidgetId", null) ?: return Places.HERE
@@ -215,14 +227,20 @@ object WidgetPrefs {
 
     /** Forgets a widget's settings once it is removed from the home screen. */
     fun forget(ctx: Context, appWidgetId: Int) {
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .remove("place_$appWidgetId").remove("emph_$appWidgetId").apply()
+        val e = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        KEYS.forEach { e.remove("$it$appWidgetId") }
+        e.apply()
         clearPendingEdit(ctx, appWidgetId)
     }
+
+    /** After a move to a new phone, widgets get new IDs; carry their settings over. */
+    fun restored(ctx: Context, oldIds: IntArray, newIds: IntArray) =
+        moveWidgetKeys(ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE), KEYS, oldIds, newIds)
 
     /** Remembers a widget that was just added from the app, so its editor can open next. */
     fun setPendingEdit(ctx: Context, appWidgetId: Int) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt("pending_edit", appWidgetId).apply()
+        _pendingEdit.value = appWidgetId
     }
 
     /** Returns the waiting widget ID (once), or null. */
@@ -239,17 +257,55 @@ object WidgetPrefs {
         if (p.getInt("pending_edit", 0) == appWidgetId) p.edit().remove("pending_edit").apply()
     }
 
-    /** This widget's own unit order (Pro), or null to follow the app setting. */
-    fun emphasisFor(ctx: Context, appWidgetId: Int): Emphasis? =
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("emph_$appWidgetId", null)
-            ?.let { runCatching { Emphasis.valueOf(it) }.getOrNull() }
+    /** This widget's own layout, font and unit order (Pro), or null to use the shared ones. */
+    fun styleFor(ctx: Context, appWidgetId: Int): WidgetStyle? {
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        p.getString("style_$appWidgetId", null)?.let { return WidgetStyle.fromJson(it) }
+        // Older versions could only save a widget's own unit order.
+        val order = p.getString("emph_$appWidgetId", null)
+            ?.let { runCatching { Emphasis.valueOf(it) }.getOrNull() } ?: return null
+        return StyleStore.get(ctx).copy(emphasis = order)
+    }
 
-    fun setEmphasis(ctx: Context, appWidgetId: Int, e: Emphasis?) {
-        val edit = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-        if (e == null) edit.remove("emph_$appWidgetId") else edit.putString("emph_$appWidgetId", e.name)
-        edit.apply()
+    fun setStyle(ctx: Context, appWidgetId: Int, s: WidgetStyle) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString("style_$appWidgetId", s.toJson())
+            .remove("emph_$appWidgetId").remove("shared_$appWidgetId").apply()
+    }
+
+    /** True if the user chose the shared design for this widget. */
+    fun usesShared(ctx: Context, appWidgetId: Int): Boolean =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("shared_$appWidgetId", null) != null
+
+    /** Drops this widget's own design, so it follows the shared one from now on. */
+    fun useShared(ctx: Context, appWidgetId: Int) {
+        ThemeStore.setForWidget(ctx, appWidgetId, null)
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove("style_$appWidgetId").remove("emph_$appWidgetId")
+            .putString("shared_$appWidgetId", "1").apply()
+    }
+
+    /** Keeps placed widgets without their own design on the shared one, so opening their editor doesn't change that. */
+    fun keepShared(ctx: Context) = PlacedWidgets.ids(ctx).forEach { id ->
+        if (ThemeStore.forWidget(ctx, id) == null && styleFor(ctx, id) == null) useShared(ctx, id)
     }
 }
+
+/** Applies [movedWidgetKeys] to saved settings. */
+fun moveWidgetKeys(p: SharedPreferences, prefixes: List<String>, oldIds: IntArray, newIds: IntArray) {
+    val e = p.edit()
+    // Putting null removes the key.
+    movedWidgetKeys(p.all, prefixes, oldIds, newIds).forEach { (k, v) -> e.putString(k, v) }
+    e.apply()
+}
+
+/**
+ * The changes that move "<prefix><old id>" text settings to the new IDs; null means remove.
+ * IDs can overlap (5 becomes 6 while 6 becomes 7), so every value comes from [saved], never from a change.
+ */
+internal fun movedWidgetKeys(saved: Map<String, *>, prefixes: List<String>, oldIds: IntArray, newIds: IntArray): Map<String, String?> =
+    prefixes.flatMap { pre -> oldIds.map { "$pre$it" to null } }.toMap() +
+        prefixes.flatMap { pre -> oldIds.zip(newIds).map { (old, new) -> "$pre$new" to saved["$pre$old"] as? String } }
 
 /** Asks the launcher to drop a new widget on the home screen for a given place. */
 object WidgetPin {
@@ -278,6 +334,7 @@ class PinResultReceiver : BroadcastReceiver() {
         WidgetPrefs.setPlace(context, widgetId, placeId)
         // Open this widget's editor when the app is back on screen.
         WidgetPrefs.setPendingEdit(context, widgetId)
+        WeatherScheduler.refreshIfOld(context)
         val pending = goAsync()
         CoroutineScope(Dispatchers.Default).launch {
             try {

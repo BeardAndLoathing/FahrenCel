@@ -46,6 +46,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -234,17 +238,18 @@ fun LiveWidgetPreview(
     placeId: String,
     refreshKey: Any? = null,
     modifier: Modifier = Modifier,
-    emphasis: Emphasis? = null,
+    /** Null draws the shared style. */
+    style: WidgetStyle? = null,
 ) {
     val ctx = LocalContext.current
     val w = (WidgetGrid.CELL_W * cols).dp
     val h = (WidgetGrid.CELL_H * rows).dp
     var views by remember { mutableStateOf<RemoteViews?>(null) }
 
-    LaunchedEffect(theme, placeId, cols, rows, refreshKey, emphasis) {
+    LaunchedEffect(theme, placeId, cols, rows, refreshKey, style) {
         delay(60) // let quick slider drags settle
         views = PreviewOverride.lock.withLock {
-            PreviewOverride.set(theme, placeId, emphasis)
+            PreviewOverride.set(theme, placeId, style)
             try {
                 // Passing an empty state keeps previews from writing files to storage.
                 WeatherWidget().compose(ctx, size = DpSize(w, h), state = emptyPreferences())
@@ -309,7 +314,11 @@ fun ThemeThumb(t: WidgetTheme, selected: Boolean, locked: Boolean) {
         if (t.bgMode == BgMode.PHOTO && t.photo == null) {
             Icon(painterResource(R.drawable.ic_image), contentDescription = null, tint = Color.White)
         } else {
-            Text("72°", color = textColor, fontWeight = FontWeight.Bold)
+            val (first, second) = Units.pair(22.0, StyleStore.get(ctx).emphasis.cFirst) // a sample, not real weather
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(first, color = textColor, fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.Bold)
+                Text(second, color = textColor, fontSize = 12.sp, lineHeight = 15.sp)
+            }
         }
         if (locked) {
             Text(
@@ -544,7 +553,7 @@ fun ThemeEditor(t: WidgetTheme, onChange: (WidgetTheme) -> Unit, onPickPhoto: ()
     }
 }
 
-/** Layout and text options. These apply to all widgets and are mostly free. */
+/** Layout and text options, mostly free. */
 @Composable
 fun StyleEditor(s: WidgetStyle, isPro: Boolean, onChange: (WidgetStyle) -> Unit, onLocked: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -602,21 +611,23 @@ fun StyleEditor(s: WidgetStyle, isPro: Boolean, onChange: (WidgetStyle) -> Unit,
 @Composable
 private fun SwatchGrid(selected: Int, onPick: (Int) -> Unit) {
     FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Themes.swatches.forEach { sw ->
+        Themes.swatches.forEach { (name, sw) ->
             Box(
                 modifier = Modifier
-                    .size(30.dp)
+                    .selectable(selected = sw == selected, role = Role.RadioButton) { onPick(sw) }
+                    .semantics { contentDescription = name }
+                    .size(48.dp)
+                    .padding(6.dp)
                     .clip(CircleShape)
                     .background(Color(sw))
                     .border(
                         width = if (sw == selected) 3.dp else 1.dp,
                         color = if (sw == selected) MaterialTheme.colorScheme.primary else Color(0x33000000),
                         shape = CircleShape,
-                    )
-                    .clickable { onPick(sw) },
+                    ),
             )
         }
     }

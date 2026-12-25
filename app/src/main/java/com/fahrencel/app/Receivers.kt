@@ -1,13 +1,18 @@
 package com.fahrencel.app
 
 import android.appwidget.AppWidgetManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.state.updateAppWidgetState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 /**
  * The FahrenCel widget. The main entry is 4x2; the sized entries below exist for home
@@ -21,7 +26,6 @@ open class WeatherWidgetReceiver : GlanceAppWidgetReceiver() {
     override fun onEnabled(context: Context) {
         super.onEnabled(context)
         WeatherScheduler.schedulePeriodic(context)
-        WeatherScheduler.refreshNow(context)
     }
 
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
@@ -34,17 +38,33 @@ open class WeatherWidgetReceiver : GlanceAppWidgetReceiver() {
 
     /**
      * The home screen calls this every 4 hours (updatePeriodMillis in the widget XML), and
-     * when a widget is added. A backup for phones whose battery savers stop the 30-minute job.
+     * when a widget is added. A backup for phones whose battery savers stop the hourly job.
      */
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         super.onUpdate(context, appWidgetManager, appWidgetIds)
-        WeatherScheduler.refreshNow(context)
+        // Clearing the app's data also removes the hourly job. Without any job waiting, each finished
+        // refresh makes Android call this again, over and over.
+        WeatherScheduler.schedulePeriodic(context)
+        WeatherScheduler.refreshIfOld(context)
+    }
+
+    override fun onRestored(context: Context, oldWidgetIds: IntArray, newWidgetIds: IntArray) {
+        WidgetPrefs.restored(context, oldWidgetIds, newWidgetIds)
+        ThemeStore.restored(context, oldWidgetIds, newWidgetIds)
+        super.onRestored(context, oldWidgetIds, newWidgetIds)
     }
 
     override fun onDisabled(context: Context) {
         super.onDisabled(context)
         // Only stop background updates when no FahrenCel widget of any size is left.
         if (PlacedWidgets.ids(context).isEmpty()) WeatherScheduler.cancel(context)
+    }
+}
+
+/** After an app update: older versions didn't save which widgets use the shared design. */
+class AppUpdatedReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) WidgetPrefs.keepShared(context)
     }
 }
 
@@ -118,6 +138,9 @@ object WidgetGrid {
  * Redraws widgets. Bumping a small version number in each widget's state makes sure
  * the widget re-reads weather, units and looks even if it is already running.
  */
+/** For short work that must finish even if the screen that started it closes. */
+val AppScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
 object WidgetUpdater {
     val VERSION = longPreferencesKey("dw_version")
 

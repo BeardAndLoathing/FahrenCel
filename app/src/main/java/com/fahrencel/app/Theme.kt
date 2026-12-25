@@ -386,13 +386,36 @@ object Themes {
     val all = free + pro
 
     /** Colors offered in the custom editor. */
-    val swatches: List<Int> = listOf(
-        0xFF000000, 0xFF1B1F2A, 0xFF37474F, 0xFF78909C, 0xFFECEFF1, 0xFFFFFFFF,
-        0xFFB71C1C, 0xFFE53935, 0xFFFF7043, 0xFFFFA726, 0xFFFFD54F, 0xFFFFF59D,
-        0xFF1B5E20, 0xFF43A047, 0xFF9CCC65, 0xFF00897B, 0xFF4DD0E1,
-        0xFF0D47A1, 0xFF1E88E5, 0xFF64B5F6, 0xFF283593, 0xFF5E35B1, 0xFF9575CD,
-        0xFF8E24AA, 0xFFD81B60, 0xFFF48FB1, 0xFF6D4C41, 0xFFD7B98E,
-    ).map { c(it) }
+    val swatches: List<Pair<String, Int>> = listOf(
+        "Black" to 0xFF000000,
+        "Midnight" to 0xFF1B1F2A,
+        "Slate" to 0xFF37474F,
+        "Gray" to 0xFF78909C,
+        "Pale gray" to 0xFFECEFF1,
+        "White" to 0xFFFFFFFF,
+        "Dark red" to 0xFFB71C1C,
+        "Red" to 0xFFE53935,
+        "Coral" to 0xFFFF7043,
+        "Orange" to 0xFFFFA726,
+        "Yellow" to 0xFFFFD54F,
+        "Pale yellow" to 0xFFFFF59D,
+        "Dark green" to 0xFF1B5E20,
+        "Green" to 0xFF43A047,
+        "Light green" to 0xFF9CCC65,
+        "Teal" to 0xFF00897B,
+        "Aqua" to 0xFF4DD0E1,
+        "Navy" to 0xFF0D47A1,
+        "Blue" to 0xFF1E88E5,
+        "Light blue" to 0xFF64B5F6,
+        "Indigo" to 0xFF283593,
+        "Purple" to 0xFF5E35B1,
+        "Lavender" to 0xFF9575CD,
+        "Violet" to 0xFF8E24AA,
+        "Pink" to 0xFFD81B60,
+        "Light pink" to 0xFFF48FB1,
+        "Brown" to 0xFF6D4C41,
+        "Sand" to 0xFFD7B98E,
+    ).map { (name, color) -> name to c(color) }
 }
 
 /** Pro status. Real purchases arrive in stage 3; for now a developer switch unlocks it. */
@@ -454,6 +477,9 @@ object ThemeStore {
         e.apply()
     }
 
+    fun restored(ctx: Context, oldIds: IntArray, newIds: IntArray) =
+        moveWidgetKeys(prefs(ctx), listOf("widget_"), oldIds, newIds)
+
     /** Every saved look (main, dark, per widget) as raw JSON. */
     fun savedJson(ctx: Context): List<String> = prefs(ctx).all.values.filterIsInstance<String>()
 
@@ -472,7 +498,7 @@ object ThemeStore {
 
 /** Lets the app's live preview show a look and place that aren't saved yet. */
 object PreviewOverride {
-    data class Preview(val theme: WidgetTheme, val placeId: String, val emphasis: Emphasis?)
+    data class Preview(val theme: WidgetTheme, val placeId: String, val style: WidgetStyle?)
 
     @Volatile
     private var value: Preview? = null
@@ -480,8 +506,8 @@ object PreviewOverride {
     /** Previews take turns, so two on screen at once never mix up their settings. */
     val lock = kotlinx.coroutines.sync.Mutex()
 
-    fun set(theme: WidgetTheme, placeId: String, emphasis: Emphasis? = null) {
-        value = Preview(theme, placeId, emphasis)
+    fun set(theme: WidgetTheme, placeId: String, style: WidgetStyle? = null) {
+        value = Preview(theme, placeId, style)
     }
 
     fun current(): Preview? = value
@@ -585,20 +611,22 @@ object ThemeRender {
         return Triple(max(1, (wd * ppd).roundToInt()), max(1, (hd * ppd).roundToInt()), ppd)
     }
 
-    /** The background (gradient, sky, temperature or photo) as an image. */
-    fun baseBitmap(ctx: Context, t: WidgetTheme, widthDp: Float, heightDp: Float): Bitmap {
-        val (w, h, _) = pixels(widthDp, heightDp)
+    /**
+     * Everything behind a widget's text in one picture: the background (if it isn't a plain color),
+     * shapes and border, then [glow]. Null if there is nothing to draw.
+     */
+    fun widgetBitmap(
+        ctx: Context, t: WidgetTheme, widthDp: Float, heightDp: Float, glow: ((Canvas, Float, Float) -> Unit)?,
+    ): Bitmap? {
+        val detailed = t.needsBaseBitmap || t.hasOverlay
+        if (!detailed && glow == null) return null
+        // One pixel per dp is plenty for a soft glow alone.
+        val (w, h, ppd) = pixels(widthDp, heightDp, if (detailed) 2f else 1f)
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        drawBase(ctx, Canvas(bmp), t, w.toFloat(), h.toFloat())
-        return bmp
-    }
-
-    /** Shapes and border, on a see-through image laid over the background. Null if none. */
-    fun overlayBitmap(t: WidgetTheme, widthDp: Float, heightDp: Float): Bitmap? {
-        if (!t.hasOverlay) return null
-        val (w, h, ppd) = pixels(widthDp, heightDp)
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        drawOverlay(Canvas(bmp), t, w.toFloat(), h.toFloat(), ppd)
+        val canvas = Canvas(bmp)
+        if (t.needsBaseBitmap) drawBase(ctx, canvas, t, w.toFloat(), h.toFloat())
+        if (t.hasOverlay) drawOverlay(canvas, t, w.toFloat(), h.toFloat(), ppd)
+        glow?.invoke(canvas, w.toFloat(), h.toFloat())
         return bmp
     }
 
@@ -633,10 +661,19 @@ object ThemeRender {
         canvas.drawRect(0f, 0f, w, h, paint)
     }
 
+    /** Reads a photo at roughly the size needed, not at full size, to save memory and battery. */
+    private fun decodeFor(f: File, w: Float, h: Float): Bitmap? {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(f.absolutePath, o)
+        var sample = 1
+        while (o.outWidth / (sample * 2) >= w && o.outHeight / (sample * 2) >= h) sample *= 2
+        return BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+
     private fun drawPhoto(ctx: Context, canvas: Canvas, t: WidgetTheme, w: Float, h: Float) {
         val src = t.photo?.let { name ->
             val f = PhotoStore.file(ctx, name)
-            if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
+            if (f.exists()) decodeFor(f, w, h) else null
         }
         if (src == null) {
             canvas.drawColor(c(0xFF444A55))
