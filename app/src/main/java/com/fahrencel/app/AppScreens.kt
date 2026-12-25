@@ -109,6 +109,7 @@ fun DualWeatherApp(onRefresh: () -> Unit) {
                     },
                     onPro = {
                         isPro = it
+                        if (it) WidgetPrefs.keepShared(ctx)
                         Pro.setDevUnlock(ctx, it)
                         scope.launch {
                             WidgetUpdater.refreshAll(ctx)

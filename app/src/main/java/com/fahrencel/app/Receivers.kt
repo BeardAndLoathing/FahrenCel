@@ -1,8 +1,10 @@
 package com.fahrencel.app
 
 import android.appwidget.AppWidgetManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetManager
@@ -56,6 +58,13 @@ open class WeatherWidgetReceiver : GlanceAppWidgetReceiver() {
         super.onDisabled(context)
         // Only stop background updates when no FahrenCel widget of any size is left.
         if (PlacedWidgets.ids(context).isEmpty()) WeatherScheduler.cancel(context)
+    }
+}
+
+/** After an app update: older versions didn't save which widgets use the shared design. */
+class AppUpdatedReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) WidgetPrefs.keepShared(context)
     }
 }
 

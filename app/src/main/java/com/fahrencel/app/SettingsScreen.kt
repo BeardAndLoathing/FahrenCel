@@ -67,7 +67,7 @@ fun SettingsTab(
         Text("°F and °C are always shown together.", style = MaterialTheme.typography.bodyMedium)
         Text("Which comes first", style = MaterialTheme.typography.labelLarge)
         UnitOrderChips(style.emphasis) { e ->
-            style = style.copy(emphasis = e)
+            style = StyleStore.get(ctx).copy(emphasis = e) // the widget editor may have changed the rest
             StyleStore.set(ctx, style)
             scope.launch { WidgetUpdater.refreshAll(ctx) }
         }

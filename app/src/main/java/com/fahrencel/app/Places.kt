@@ -284,6 +284,11 @@ object WidgetPrefs {
             .remove("style_$appWidgetId").remove("emph_$appWidgetId")
             .putString("shared_$appWidgetId", "1").apply()
     }
+
+    /** Keeps placed widgets without their own design on the shared one, so opening their editor doesn't change that. */
+    fun keepShared(ctx: Context) = PlacedWidgets.ids(ctx).forEach { id ->
+        if (ThemeStore.forWidget(ctx, id) == null && styleFor(ctx, id) == null) useShared(ctx, id)
+    }
 }
 
 /** Applies [movedWidgetKeys] to saved settings. */

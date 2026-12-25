@@ -54,4 +54,13 @@ class RefreshTest {
         val moved = movedWidgetKeys(saved, listOf("place_"), intArrayOf(5, 6), intArrayOf(6, 7))
         assertEquals(mapOf("place_5" to null, "place_6" to "miami", "place_7" to "oslo"), moved)
     }
+
+    @Test
+    fun sharedStyleChangesSkipWidgetsWithTheirOwnDesign() {
+        val shared = WidgetStyle(font = FontChoice.LIGHT)
+        val mono = WidgetStyle(font = FontChoice.MONO)
+        // 1 has its own style, 2 only its own look (from an older version), 3 uses the shared design.
+        val kept = ownStyles(listOf(1, 2, 3), shared, styleOf = { if (it == 1) mono else null }, hasOwnLook = { it == 2 })
+        assertEquals(mapOf(1 to mono, 2 to shared), kept)
+    }
 }

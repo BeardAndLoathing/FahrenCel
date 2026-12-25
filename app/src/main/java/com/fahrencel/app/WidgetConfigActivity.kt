@@ -130,17 +130,17 @@ private fun WidgetEditorScreen(widgetId: Int, onDone: () -> Unit) {
     val previewLook = draft ?: currentLook
     val style = if (own) ownStyle else sharedStyle
 
-    /** Redraws all widgets, since a shared design can affect several. */
-    fun redraw() {
-        AppScope.launch { WidgetUpdater.refreshAll(ctx.applicationContext) }
+    /** Redraws this widget, or all of them when a change can affect several. */
+    fun redraw(all: Boolean = !own) {
+        val app = ctx.applicationContext
+        AppScope.launch { if (all) WidgetUpdater.refreshAll(app) else WidgetUpdater.refresh(app, widgetId) }
     }
 
+    // Shared changes also go into ownLook and ownStyle, so turning the switch on keeps what this widget shows.
     fun saveLook(t: WidgetTheme) {
+        if (own || !follow || editingDark == dark) ownLook = t
         when {
-            own -> {
-                ownLook = t
-                saveOwn()
-            }
+            own -> saveOwn()
             follow && editingDark -> {
                 darkLook = t
                 ThemeStore.setDark(ctx, t)
@@ -154,8 +154,8 @@ private fun WidgetEditorScreen(widgetId: Int, onDone: () -> Unit) {
     }
 
     fun saveStyle(s: WidgetStyle) {
+        ownStyle = s
         if (own) {
-            ownStyle = s
             saveOwn()
         } else {
             sharedStyle = s
@@ -304,6 +304,7 @@ private fun WidgetEditorScreen(widgetId: Int, onDone: () -> Unit) {
                                 follow = on
                                 lightLook = ThemeStore.global(ctx)
                                 darkLook = ThemeStore.dark(ctx)
+                                ownLook = if (on && dark) darkLook else lightLook
                                 editingDark = false
                                 draft = null
                                 redraw()
@@ -378,7 +379,8 @@ private fun WidgetEditorScreen(widgetId: Int, onDone: () -> Unit) {
                 Places.remove(ctx, p.id)
                 toRemove = null
                 placesTick++
-                if (placeId == p.id) choosePlace(Places.HERE) else redraw()
+                if (placeId == p.id) choosePlace(Places.HERE)
+                redraw(all = true) // other widgets may show this city too
             },
             onDismiss = { toRemove = null },
         )

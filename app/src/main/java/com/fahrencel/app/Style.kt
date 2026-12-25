@@ -111,6 +111,16 @@ data class WidgetStyle(
     }
 }
 
+/** The style each separately designed widget keeps when the [shared] one changes. Other widgets are left out. */
+internal fun ownStyles(
+    ids: List<Int>,
+    shared: WidgetStyle,
+    styleOf: (Int) -> WidgetStyle?,
+    hasOwnLook: (Int) -> Boolean,
+): Map<Int, WidgetStyle> = buildMap {
+    ids.forEach { id -> (styleOf(id) ?: shared.takeIf { hasOwnLook(id) })?.let { put(id, it) } }
+}
+
 object StyleStore {
     private const val PREFS = "style"
 
@@ -121,11 +131,11 @@ object StyleStore {
     fun set(ctx: Context, s: WidgetStyle) {
         // Older versions saved a widget's own look but not its font and layout. Save those first,
         // so this change doesn't reach widgets that are edited on their own.
-        val old = get(ctx)
-        PlacedWidgets.ids(ctx).forEach { id ->
-            val own = WidgetPrefs.styleFor(ctx, id)
-            if (own != null || ThemeStore.forWidget(ctx, id) != null) WidgetPrefs.setStyle(ctx, id, own ?: old)
-        }
+        ownStyles(
+            PlacedWidgets.ids(ctx), get(ctx),
+            styleOf = { WidgetPrefs.styleFor(ctx, it) },
+            hasOwnLook = { ThemeStore.forWidget(ctx, it) != null },
+        ).forEach { (id, own) -> WidgetPrefs.setStyle(ctx, id, own) }
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("style", s.toJson()).apply()
     }
 }
